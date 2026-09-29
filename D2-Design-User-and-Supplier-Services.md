@@ -15,7 +15,9 @@
   audit-logged).
   2026-09-30, Claude Code (Opus 5.5), Ryan Ang: Part 1 §5 "protected
   fields" subsection written from the code, with seven examples run
-  against the live stack.
+  against the live stack; then a "how account-changing requests are
+  validated and protected" flow (authentication, authorization,
+  validation, optimistic locking) checked against the code.
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -217,6 +219,18 @@ sequenceDiagram
 - Live now: `GET /users/me` (own data incl. role), `DELETE /users/me` (confirm dialog in UI, then soft delete).
 - Update flows ([#92], screens in [#149]): edits re-validated **like sign-up** (uniqueness F2.1.2, policy re-check), gated by an **OTP to the existing email first** (F2.1.1), new email confirmed by its own OTP (F2.1.3), password double-entry.
 - **Protected fields** (role, status, id — the P1.5 question): request DTOs are **allow-lists** — `PATCH /users/me` will bind only email/username/password, so a request carrying `"role": "ADMIN"` has no field to land in. Already live at sign-up: a `role` in the body is ignored.
+
+### How account-changing requests are validated and protected
+
+Applies to every endpoint that changes an account today (`DELETE /users/me`, the admin `PATCH` / `DELETE /users/{id}`, sign-up and owner setup), and is what the profile-update endpoint ([#92]) will plug into — there is no `PATCH /users/me` yet.
+
+1. **Authentication:** `JwtAuthenticationFilter` checks the bearer token on each request: HS256 signature with the shared secret, an `exp` that is present and not passed, a numeric `sub`, a known `role`. A bad token is a **401** problem+json. `SecurityConfig` then requires a signed-in caller on every route except `/auth/**` (sign-up, login, owner setup — public by design) and `/actuator/health`.
+2. **Authorization:** URL rules in `SecurityConfig`, checked before any controller code runs:
+   - `GET /users/*` and `DELETE /users/me` — any signed-in user.
+   - everything else under `/users`, including `PATCH /users/{id}` (role change) — ADMIN or OWNER only; others get **403**. Unlisted methods fail closed.
+   - `/users/me` routes act on the caller's own account: the ID comes from the token's `sub`, never from the request.
+3. **Validation:** request bodies are records checked with Jakarta Validation (`@Valid`), e.g. the password rules via `@Pattern` in `AccountRules`. `ProblemDetailAdvice` turns failures into one **400** problem+json (RFC 9457) listing each broken rule, sorted by field; an unreadable body is 400 "Request body is missing or malformed". Business rules then run in the service (uniqueness including soft-deleted accounts, "OWNER can't be changed", …).
+4. **Concurrency:** `User` has a `@Version` column (optimistic locking). Each save checks that the row hasn't changed since it was read; if another request saved it in between, the save fails with `OptimisticLockingFailureException`, answered as **409** "The account was changed by another request; reload and try again". Example: one admin changes a user's role while another admin removes that user — without the check, the role change (made from a copy read before the removal) could write the account back as active. Login's own counter update uses a row lock instead (`LoginAttempts`), so parallel wrong passwords all count.
 
 ### How users are kept from changing protected fields (role, account status, user ID)
 
