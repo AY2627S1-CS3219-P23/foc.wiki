@@ -8,6 +8,11 @@
   tool transcribed them, tagged FR/NFRs from the D1 backlog, and
   annotated schemas/response types from the code. It made no design
   decisions.
+  2026-09-29, Claude Code (Opus 5.5), Ryan Ang: Part 1 §6 owner-setup and
+  promotion subsections written from the code, a "can a normal user reach
+  the promote API or /admin" table added, and two statements corrected to
+  match the code (the setup token does not expire; setup calls are not
+  audit-logged).
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -214,14 +219,51 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    T["setup token in env<br/>known only to the developers"] -->|"X-Setup-Token header<br/>valid until configured expiry"| O["OWNER(s)<br/>POST /auth/setup-owner"]
+    T["setup token in env<br/>known only to the developers"] -->|"X-Setup-Token header<br/>while OWNER_SETUP_TOKEN is set"| O["OWNER(s)<br/>POST /auth/setup-owner"]
     O -->|"dashboard promote button"| A["first ADMIN"]
     A -->|"owners and admins<br/>promote / demote"| MORE["user ↔ admin"]
 ```
 
-- **First administrator** is created **by an owner** through the admin dashboard's promote button; the first **owner** comes from the setup endpoint.
-- **Controlled and secured how:** the token is known only to the developers (env var, never in DB/logs), compared in constant time, valid until a configured expiry (403 after; 503 if unset — fails closed), race-safe via a Postgres advisory lock, and every use is audit-logged. No ad-hoc DB inserts at any point.
-- **Promotion workflow:** dashboard button → `PATCH /users/{id}` — repeatable, in-app, no developer involvement (the D2 requirement).
+The first **owner** comes from the setup endpoint; the first **ADMIN** is then promoted by an owner through the admin dashboard.
+
+### How the first administrator (the owner) is created
+
+- **The route:** `POST /auth/setup-owner`, in `OwnerSetupController` and `OwnerSetupService`. It takes email, username and password, validated with the same rules as sign-up. It is the only way to create an OWNER.
+- **What controls it:**
+  - **Shared secret:** the request must carry an `X-Setup-Token` header matching the server's `OWNER_SETUP_TOKEN`, compared in constant time with `MessageDigest.isEqual`. A wrong or missing token gets a 403.
+  - **Off without a token:** if the server has no token configured, the endpoint returns 503. The intended practice is to set the token, create the owner, then unset it.
+  - **No duplicates under concurrent calls:** a database advisory lock (`acquireSetupLock`) serialises setup calls, so two at once can't both pass the uniqueness checks.
+- **Things to know:**
+  - Each call with a valid token creates another owner. The team removed the "only when no owner exists" limit.
+  - The token never expires; expiry was added and then deferred.
+  - The route sits under `/auth/**`, which is open to anyone, so the token is the only protection.
+
+### How a user is promoted (no developer involvement needed)
+
+1. **The request:** an ADMIN or OWNER opens `/admin` and clicks **Promote to Admin**, then confirms in a dialog. The web app sends `PATCH /users/{id}` with `{"role":"ADMIN"}`.
+2. **Access check:** `SecurityConfig` allows it only if the token's role is ADMIN or OWNER; anyone else gets a 403.
+3. **Business rules** (`AdminService.changeRole`):
+   - Asking for `OWNER` is refused (403, "OWNER can only be granted through owner setup").
+   - The target must be an active account, or it's a 404.
+   - The target must not be an OWNER (403).
+   - A promotion to the role the user already has returns 200 without saving anything.
+   - A simultaneous change that loses the race gets a 409, via the `@Version` check.
+4. **When it takes effect:** the new role is saved immediately, but permissions come from the login token. So the promoted user gets admin access at their next login, and their current token keeps the old role for up to an hour.
+
+### Can a normal user reach the promote API or the `/admin` page?
+
+**No — the server refuses them, and the web app doesn't show them the page.**
+
+| What a normal (USER) caller tries | What happens | Where it's enforced |
+| --- | --- | --- |
+| `PATCH /users/{id}` (promote/demote), or any admin route (`GET /users`, `DELETE /users/{id}`), with their own token | **403** problem+json, before the request reaches any controller code, so the body isn't even read | `SecurityConfig`: everything under `/users` except `GET /users/*` and `DELETE /users/me` needs `hasAnyRole("ADMIN","OWNER")`; unlisted methods fail closed |
+| The same call with no token, or a bad/expired one | **401** problem+json | `JwtAuthenticationFilter` + `SecurityConfig` |
+| Sending `"role": "ADMIN"` in their own sign-up | ignored — the account is created as USER | `SignupRequest` has no `role` field; `AuthService` sets `Role.USER` |
+| Opening `/admin` in the browser | redirected to the home page (logged out: to `/login` first) | `AdminRoute` (web) checks the role from `GET /users/me`; `ProtectedRoute` handles logged-out visitors |
+| Looking for an admin link | not shown — the **Admin Dashboard** nav link and mobile tab appear only for ADMIN and OWNER | `NavBar` / `TabBar` (web) |
+
+- The web checks only shape the UI. The server check is the real control: calling the API directly with a USER token still gets 403.
+- Because the page check uses the current role (`/users/me`) but the API trusts the role in the token, a **demoted admin** loses the `/admin` page on their next page load but can keep calling admin APIs with their old token until it expires (up to 1 h) — the stale-role case in the table below.
 
 Edge cases (mentor favourites):
 
@@ -231,7 +273,7 @@ Edge cases (mentor favourites):
 | Admin demotes **themselves** | allowed — verified in code: `AdminService.changeRole` has no self-check; only OWNER targets are refused |
 | Anyone demotes/removes an OWNER | 403 — owners cannot be demoted, by anyone |
 | Last admin demotes/deletes themselves | allowed — owners are the backstop; zero admins is recoverable in-app |
-| No owners left | recover via the setup endpoint while the token is valid; after expiry it's a deliberate developer action (new token + redeploy) |
+| No owners left | recover via the setup endpoint with the setup token (it doesn't expire; unsetting `OWNER_SETUP_TOKEN` closes the route, and re-setting it is a deliberate developer action) |
 | Stale role in a live token | accepted trade-off: up to 1 h (`exp`) — revisit with logout [#90] |
 
 ---
