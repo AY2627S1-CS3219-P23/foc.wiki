@@ -265,7 +265,7 @@ The first **owner** comes from the setup endpoint; the first **ADMIN** is then p
 - The web checks only shape the UI. The server check is the real control: calling the API directly with a USER token still gets 403.
 - Because the page check uses the current role (`/users/me`) but the API trusts the role in the token, a **demoted admin** loses the `/admin` page on their next page load but can keep calling admin APIs with their old token until it expires (up to 1 h) — the stale-role case in the table below.
 
-Edge cases (mentor favourites):
+Edge cases:
 
 | Case | Behaviour |
 | --- | --- |
