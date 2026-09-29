@@ -8,6 +8,11 @@
   recorded here was made by the team in the cited PR/issue (decision
   changelog below names each source); the tool made no design
   decisions - it transcribed them and marked what changed.
+  2026-09-29: audited against CS3219-Instructions-MilestoneD2.pdf on the
+  team's request - added the rubric-coverage table and the
+  justification passages the rubric asks for (DB choices, role
+  rationale, token-based auth, update validation), transcribing
+  reasoning already recorded in the cited PRs/docs.
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -64,6 +69,24 @@ flowchart LR
     class CRUD,LOGOUT,UPD gap
 ```
 
+## Rubric coverage (CS3219-Instructions-MilestoneD2.pdf)
+
+Target split: **User near-complete** (P1.1–P1.6) · **Supplier significant progress** (P2.1–P2.4). Logout is *not* a rubric item — its deferral ([#90]) only needs stating in the demo.
+
+| Rubric | Asks for | Where | Ready? |
+| --- | --- | --- | --- |
+| P1.1 role design | roles + why each + capabilities, kept updated | Part 1 §1 | ✅ |
+| P1.2 DB + schema | justified choice · concrete schema · credential storage | §2 | ✅ |
+| P1.3 authN/authZ | approach + RBAC enforcement + live demo | §3 | ✅ ([#150] in review changes the signup demo to 202→verify) |
+| P1.4 integration w/ Supplier | cross-service RBAC evidence | §4 | 🔄 needs [#143] merged |
+| P1.5 profile management | update validation/protection · protected fields | §5 | ✅ protected fields live · update flows design-only ([#92]) |
+| P1.6 role lifecycle | first admin · promotion · edge cases | §6 | ✅ |
+| P2.1 DB + schema | justified choice · schema · supplier metadata | Part 2 §1 | ✅ |
+| P2.2 query patterns & API | key queries · endpoints · denied requests | §2 | ✅ reads · denial handling with [#143] |
+| P2.3 backend CRUD | working CRUD via APIs, UI-independent | §3 | ⛔ writes blocked on **D5** — decide + implement before demo |
+| P2.4 E2E integration | full flow, role-differentiated access | §4 | 🔄 [#143] |
+| P2.5 responsive UI | all workflows · live data · both widths | §5 | ✅ browse side · create/edit/delete UI present, backend 405s (D5) |
+
 ## Decision changelog since the Lark version (2026-09-20 → 2026-09-29)
 
 | Was (Lark doc) | Now | Where / who |
@@ -117,17 +140,21 @@ flowchart LR
 
 Requester/courier stay **modes of `USER`**, not roles — one account does both without re-login.
 
-| Role | Obtained | Can do |
-| --- | --- | --- |
-| **USER** (default) | sign-up ([#87]/[#88]) | both modes · manage own account · own profile · public profiles · unpermitted actions → 403 problem+json |
-| **ADMIN** | promotion: `PATCH /users/{id}` `{"role":"ADMIN"}` | everything a user can, plus: list/search users · remove accounts (soft delete) · promote/demote (never to/from OWNER) · supplier CRUD (once [#143] + writes land) |
-| **OWNER** | `POST /auth/setup-owner` + `X-Setup-Token`, until `OWNER_SETUP_TOKEN_EXPIRES_AT` | admin-equivalent · not modifiable/removable by admins (403) · **multiple owners allowed** ([#132]) |
+| Role | Problem it solves | Obtained | Can do |
+| --- | --- | --- | --- |
+| **USER** (default) | the same student both requests and delivers favours — modelling requester/courier as *roles* would force dual accounts or re-login to switch sides | sign-up ([#87]/[#88]) | both modes · manage own account · own profile · public profiles · unpermitted actions → 403 problem+json |
+| **ADMIN** | day-to-day governance — moderating accounts and curating supplier data in-app, with no developer involvement per action | promotion: `PATCH /users/{id}` `{"role":"ADMIN"}` | everything a user can, plus: list/search users · remove accounts (soft delete) · promote/demote (never to/from OWNER) · supplier CRUD (once [#143] + writes land) |
+| **OWNER** | administers the administrators — a trust anchor admins cannot demote or remove, so a rogue/compromised admin can't decapitate the platform, and a zero-admin state stays recoverable | `POST /auth/setup-owner` + `X-Setup-Token`, until `OWNER_SETUP_TOKEN_EXPIRES_AT` | admin-equivalent · not modifiable/removable by admins (403) · **multiple owners allowed** ([#132]) |
+
+Where the permissions apply: the JWT `role` claim travels with every request, so one role spans all services — user-service enforces ADMIN/OWNER on its admin routes ([#144]), supplier-service enforces ADMIN on writes ([#143]); order/credit services will read the same claim.
 
 > 🔴 Changed from the plan: owner shipped **now** (not Week 11), "first-admin setup at zero admins" became the token-gated owner setup, and the one-owner limit was removed ([#132]). Open question from [#135]: with multiple owners, does OWNER deletion still need transfer-first semantics?
 
 ## §2 Database & schema
 
-PostgreSQL 17, Spring Data JPA (`ddl-auto: update`), bigint identity keys:
+**PostgreSQL 17** (settled when user-db was wired into compose, [#85]/[#130]), Spring Data JPA (`ddl-auto: update`), bigint identity keys.
+
+**Why relational/PostgreSQL:** user data is rigidly structured with integrity rules the engine should own — unique email/username that must span soft-deleted rows, a CHECK-constrained role enum, FK'd token tables — and the flows are transactional multi-row updates (verify → insert, lockout counters with optimistic locking, dependents-first purge). Query patterns are exact-match lookups on the unique keys plus one paged/sorted admin search (`JpaSpecificationExecutor`) — classic relational shape, nothing document-flexible. Capacity (User NFR2, 60 000 accounts) is orders of magnitude below a single Postgres instance's comfort zone, so no sharding/NoSQL scaling story is needed; postgres:17 also matches notification-db — one engine to operate, seed and test (Testcontainers) across services.
 
 ```mermaid
 erDiagram
@@ -166,6 +193,7 @@ erDiagram
     users ||--o{ account_tokens : "has"
 ```
 
+- **Credential storage:** only BCrypt hashes ever persist — passwords and OTP codes through the same `BCryptPasswordEncoder` bean; future recovery/reset tokens as `token_hash`; `JWT_SECRET` lives in env (`.env`, never committed), never in the DB; codes and secrets never logged.
 - ~~`otps` (user FK, `purpose` SIGNUP/EMAIL_CHANGE)~~ → **`pending_signups`**, keyed by email — with insert-after-verify there is no user row to reference ([#150]). Email change ([#92]) gets its own `pending_email_changes` table. Repeating `POST /auth/signup` **renews** the pending row with a fresh code — that *is* the resend; no separate route.
 - **`account_tokens`** — schema only; recovery/password-reset endpoints are [#94].
 - **`token_denylist`** — schema only; logout ([#90]) deferred, `jti` minted but never checked.
@@ -188,7 +216,7 @@ stateDiagram-v2
 
 ## §3 Authentication & authorization
 
-Token-based: `JwtIssuer` mints an HS256 JWT on login with the shared `JWT_SECRET` (≥ 32 bytes or startup fails, `MIN_SECRET_BYTES`); every service verifies locally — no gateway, no identity provider.
+Token-based: `JwtIssuer` mints an HS256 JWT on login with the shared `JWT_SECRET` (≥ 32 bytes or startup fails, `MIN_SECRET_BYTES`); every service verifies locally — no gateway, no identity provider. **Why this approach:** self-contained claims fit the microservice split — each service authorizes from the token alone (stateless, zero per-request calls to user-service, no shared session store), RBAC is reading `role` off a verified signature, and a third-party IdP would add an external dependency for what one signing key covers. Accepted trade-off: claims can go stale for up to the 1 h `exp` (see §6).
 
 | Claim | Value |
 | --- | --- |
@@ -297,7 +325,7 @@ sequenceDiagram
 ## §5 User profile management
 
 - Shipped: `GET /users/me` (credit balance deliberately **not** included — the web calls credit-service directly, per [architecture.md]); `GET /users/{id}` username-only; `DELETE /users/me` with **no password/OTP re-check** — the frontend confirm dialog is the confirmation (options Q&A, [#136]).
-- Account update ([#92]) still open: OTP to the existing email before changes, new-email OTP confirm, password double-entry + policy re-check. [#149] (review) ships the screens against a mocked, *proposed* contract: `POST /users/me/otp` · `PATCH /users/me` (OTP in body) · `POST /users/me/password`.
+- Account update ([#92]) still open — the validation design stands: updates are re-validated **like sign-up** (same `AccountRules`: domain, username shape, password policy, uniqueness re-check against all rows incl. soft-deleted), gated by an **OTP sent to the existing email** before any change lands, a **new email additionally confirmed by its own OTP** (`pending_email_changes` table, mirroring `pending_signups`), and password changes double-entered + policy re-checked. [#149] (review) ships the screens against a mocked, *proposed* contract: `POST /users/me/otp` · `PATCH /users/me` (OTP in body) · `POST /users/me/password`.
 - **Protected fields** — allow-list DTOs (unchanged decision, already live in sign-up: a `role` in the request body has no field to land in and is ignored):
 
 | | Allow-list DTOs (chosen) | Reject if present | Ignore silently |
@@ -328,7 +356,11 @@ flowchart LR
 
 ## §1 Database & schema
 
-PostgreSQL 16, JPA — as shipped in [#125]/[#129] (table names capitalized in the entities; join uses `@MapsId`, sharing the supplier PK):
+**PostgreSQL 16**, JPA — as shipped in [#125]/[#129] (table names capitalized in the entities; join uses `@MapsId`, sharing the supplier PK).
+
+**Why relational/PostgreSQL** ([supplier-service.md] D1): supplier metadata is fixed and structured — the CSV's typed columns (times, coordinates), not flexible content — with one genuinely relational shape, the many-to-many categories join (D3). The query patterns are SQL-native: escaped-`LIKE` name search, category join filtering, paging/sorting, and coordinate math (the Haversine ordering runs *in* the database). At NFR2.1's 1 000-supplier capacity a sequential scan clears the 5 s bound without indexes (D7), so no scaling pressure argues for anything else; same engine family as the other services' DBs.
+
+**Supplier metadata** (rubric: name, type, location): `name` · categories (CSV `Type`, slash-split into the join table) · location as `building`/`floor`/`location_description` + precise `latitude`/`longitude` (distance sort now, Order F8.1's 1 km check later) · opening hours · image URL · admin-editable description. Name, category and location are exactly the queried fields (§2).
 
 ```mermaid
 erDiagram
@@ -505,6 +537,7 @@ Health: `GET :8087/actuator/health` / `:8086/actuator/health`. SMTP outage canno
 D2 record: [#120] [#123] [#125] [#126] [#127] [#129] [#130] [#131] [#132] [#134] [#135] [#136] [#139] [#140] [#141] [#142] [#144] [#148] merged · [#143] [#149] [#150] in review · [#118] [#128] closed unmerged. Diffs live on the PRs — this page records the decisions.
 
 [#84]: https://github.com/AY2627S1-CS3219-P23/foc/issues/84
+[#85]: https://github.com/AY2627S1-CS3219-P23/foc/issues/85
 [#87]: https://github.com/AY2627S1-CS3219-P23/foc/issues/87
 [#88]: https://github.com/AY2627S1-CS3219-P23/foc/issues/88
 [#89]: https://github.com/AY2627S1-CS3219-P23/foc/issues/89
