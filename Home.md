@@ -4,7 +4,8 @@ Design and solution docs for **Favours on Campus** (CS3219 AY26/27 S1, group P23
 
 ## Wiki pages
 
-- **[D2 Design — User & Supplier Services](D2-Design-User-and-Supplier-Services)** — technical solution for milestone D2: role design, schemas, auth/JWT, OTP email, supplier API, task allocation, demo script. Migrated from Lark 2026-09-29; the Lark original is frozen.
+- **[D2 Design — User & Supplier Services](D2-Design-User-and-Supplier-Services)** — answers to the eleven D2 questions as built: roles, schemas, auth/JWT, supplier API. Migrated from Lark 2026-09-29; the Lark original is frozen.
+- **[D2 Demo Script](D2-Demo-Script)** — runnable curl walkthrough: login for a JWT, then every endpoint with accepted/rejected calls per role, UI stopped.
 
 ## In-repo design docs (versioned with the code)
 
