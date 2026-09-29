@@ -1,0 +1,17 @@
+# FoC Wiki
+
+Design and solution docs for **Favours on Campus** (CS3219 AY26/27 S1, group P23) that live outside the code tree. Service-level design records stay in-repo next to the code they describe.
+
+## Wiki pages
+
+- **[D2 Design — User & Supplier Services](D2-Design-User-and-Supplier-Services)** — technical solution for milestone D2: role design, schemas, auth/JWT, OTP email, supplier API, task allocation, demo script. Migrated from Lark 2026-09-29; the Lark original is frozen.
+
+## In-repo design docs (versioned with the code)
+
+- [architecture.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md) — high-level service architecture (+ [architecture.mmd](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.mmd))
+- [supplier-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/supplier-service.md) — Supplier Service decision record (D1–D8)
+- [notification-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md) — Notification Service decision record (D1–D22)
+- [credit-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/credit-service.md) — Credit Service design
+- [AGENTS.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/AGENTS.md) — tech stack, conventions, port table, AI Usage Policy
+
+> ℹ️ House rule carried over from the repo: docs are AI-disclosure-headed where AI tooling touched them, decisions are made by the team and attributed to their PR/issue, and diffs live on the PRs — wiki pages record decisions, not file manifests.
