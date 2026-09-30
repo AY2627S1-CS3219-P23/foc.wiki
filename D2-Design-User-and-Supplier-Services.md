@@ -67,22 +67,22 @@ Requester/courier are **modes of `USER`**, not roles — one account does both, 
 
 | Role | Problem it solves | Obtained | Can do |
 | --- | --- | --- | --- |
-| **USER** (default) | the same student both requests and delivers — separate roles would force dual accounts | sign-up | both modes · manage own account · own profile · public profiles |
-| **ADMIN** | day-to-day governance without developer involvement | promoted by an owner or admin (dashboard button → `PATCH /users/{id}`) | + list/search users · remove accounts · promote/demote user↔admin · supplier CRUD |
+| **USER** (default) | the same student makes requests and delivers | sign-up | both modes · manage own account · own profile |
+| **ADMIN** | day-to-day governance without developer involvement | promoted by an owner or admin (dashboard button → `PATCH /users/{id}`) | list/search users · remove accounts · promote/demote user↔admin · supplier CRUD |
 | **OWNER** | administers the administrators — an anchor admins can't demote or remove | `POST /auth/setup-owner` with the setup token | admin-equivalent · untouchable by admins · multiple owners allowed |
 
 - **Enforced where:** the JWT `role` claim travels with every request; each service checks it server-side (user-service [#144], supplier-service [#143]).
-- **Adding a role later** (mentor question — scalable RBAC): add one `Role` enum value (the DB CHECK regenerates from the enum) and the authorization condition where it applies (a `SecurityConfig` URL rule / `hasAnyRole` entry). No migration, no new table.
+- **Adding a role later** (mentor question — scalable roles): add one `Role` enum value and authorization logic in `SecurityConfig` files and the UI.
 - **Can an admin edit a user's profile?** No — admin powers are role change and removal only; profile fields are self-service via `/users/me`.
-- **Can a normal user edit suppliers?** No — supplier writes require ADMIN; a direct API call gets 403 problem+json (see Part 2 §4).
+- **Can a normal user edit suppliers?** No — supplier writes require admin role; a direct API call gets 403 problem+json (see Part 2 §4).
 
 ## §2 Database choice & schema — `F1.1.4 · NFR1.1 · NFR2.1 · NFR3.1 · NFR4.1`
 
 **PostgreSQL 17 + Spring Data JPA.** Why:
 
-- User data is rigidly structured and the **integrity rules belong in the engine**: unique email/username (spanning soft-deleted rows — F3.1.2's 30-day block is the unique index itself, no extra code), role CHECK, FKs (NFR4.1).
+- Integrity rules enforced by the database: unique email/username (including soft-deleted rows by using soft-delete flag), role checks (NFR4.1).
 - Flows are transactional multi-row writes: verify→insert, lockout counters, dependents-first purge. A failed write rolls back — no partial state.
-- 60 000 accounts (NFR2.1) and 2 s operations (NFR3.1) are far inside one Postgres instance — no scaling story needed.
+- 60 000 accounts (NFR2.1) and operations within 2 seconds (NFR3.1) achievable.
 
 Schema (**bold = required / NOT NULL**, rest nullable):
 
@@ -148,7 +148,7 @@ stateDiagram-v2
 
 ## §3 Authentication & authorization — `F5.1 · F1.1.x · NFR1.1`
 
-**Token-based (JWT, HS256, shared secret).** Self-contained claims let every microservice and the web UI read the caller's role locally — stateless, no per-request call to user-service, no third-party IdP.
+**Token-based (JWT, HS256, shared secret).** Self-contained claims let every microservice and the web UI read the caller's role locally — stateless, no rerouting allowing for less latency.
 
 | Claim | Value | Mentor questions answered |
 | --- | --- | --- |
