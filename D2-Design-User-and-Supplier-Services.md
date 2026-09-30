@@ -18,6 +18,13 @@
   against the live stack; then a "how account-changing requests are
   validated and protected" flow (authentication, authorization,
   validation, optimistic locking) checked against the code.
+  2026-09-30, Claude Code (Opus 5), Leong Wei Zhi: Part 1 §3's sign-up
+  paragraph, its schema block, the account-lifecycle diagram and the
+  route table refreshed for the decisions made in PR #150's reviews
+  (who may resend a pending sign-up, the bounded row lifetime, the
+  discarded-when-unusable row, and the 202 field the SPA's OTP dialog
+  needs). The decisions are the author's, taken via options Q&A in that
+  PR and cited inline; the tool transcribed them.
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -99,8 +106,9 @@ erDiagram
         text username "req - not unique, first verify wins"
         text password_hash "req - BCrypt"
         text code_hash "req - BCrypt-hashed OTP"
-        timestamptz expires_at "req - 10 min"
-        int attempts "req - max 5"
+        timestamptz last_sent_at "req - resend cooldown origin"
+        timestamptz expires_at "req - 10 min, never extended"
+        int attempts "req - max 5 per row, resends included"
     }
     account_tokens {
         bigint id PK "req"
@@ -132,7 +140,7 @@ Account lifecycle (F3.1.1–F3.1.3, F4.1):
 stateDiagram-v2
     [*] --> Pending: signup (202)
     Pending --> Active: OTP verified (users row inserted)
-    Pending --> [*]: expired / 5 wrong codes
+    Pending --> [*]: expired / 5 wrong codes / identifier taken
     Active --> Deleted: self delete or admin remove (soft)
     Deleted --> Active: login within 30 d recovers
     Deleted --> [*]: purge daily 03:00, day 31
@@ -168,14 +176,29 @@ sequenceDiagram
     US-->>SPA: 201 (users row inserted)
 ```
 
-  Repeat signup = resend (renews the pending row). 5 wrong codes → 429, signup discarded. Mail failure → 502, rolled back. Provider: **Gmail SMTP**, with a **Mailpit** container as the local target (inbox at `localhost:8025`) — switched by `.env` only.
+  The SPA side is a dialog over the register card (six code boxes, "Resend code", per [wireframes] `signup.png`) — built in [#150] as the sign-up/OTP half of [#109], which keeps logout and token handling.
+
+  **Who may move a pending sign-up along** — decided by the User Service owner in [#150]'s reviews (options Q&A), after review found the first shape unsafe:
+
+  | Repeat `POST /auth/signup` for a pending email | Answer |
+  | --- | --- |
+  | same username **and** a password matching the stored hash | resend: new code, same details, attempt count kept |
+  | anything else, while the row is live | **409** — never merged, never rewritten |
+  | the row has expired | any sign-up takes it over outright |
+  | inside `OTP_RESEND_COOLDOWN` (60s) | **429** + `Retry-After` |
+
+  Why, and what was rejected: the original "last request wins" let anyone who knew an address overwrite a pending sign-up's username/password, so the code the real student received created an account holding **someone else's** password. Reversing it to "first request wins, later ones only resend" was tried and dropped — it merely reverses who has to move first, since a planted row would then be what the student's own sign-up completed into. Matching on the details the requester supplied is what proves it is the same request without a token for the SPA to carry.
+
+  Two follow-on rules from the same review, both about a row that outstays its usefulness: a resend replaces the code but **not** `expires_at`, so a row lives at most `OTP_TTL` from creation and always reaches the takeable state (otherwise its creator could resend once per cooldown for ever and hold the address, while its owner kept getting a 409 telling them to wait for an expiry that never came); and verify **discards** a pending row whose email or username was taken meanwhile, since it can never complete and used to lock whoever lost a username race out of their own address for the rest of the TTL. Consequence accepted on purpose: a late resend hands out a short-lived code, and the email and the 202 quote the seconds actually left.
+
+  5 wrong codes → 429, signup discarded (counted per pending sign-up, resends included). Mail failure → 502, rolled back — on a resend that leaves the previous code live. Provider: **Gmail SMTP**, with a **Mailpit** container as the local target (inbox at `localhost:8025`) — switched by `.env` only.
 - **Login (F5.1):** username-or-email + password; 5 failures → 15 min lockout (429 + `Retry-After`); errors name the cause (decided [#148] — the lockout countdown reveals existence anyway); login within 30 days **recovers** a soft-deleted account (F4.1).
 
 **Routes and response types** (mentor ask: which fields does each operation return):
 
 | Route | Returns | Access |
 | --- | --- | --- |
-| `POST /auth/signup` | 202 `SignupResponse {email, expiresInSeconds}` | public |
+| `POST /auth/signup` | 202 `SignupResponse {email, expiresInSeconds, resendInSeconds}` | public |
 | `POST /auth/signup/verify` | 201 `UserResponse {id, email, username, role, createdAt}` | public |
 | `POST /auth/login` | 200 `LoginResponse {accessToken, tokenType, expiresIn}` | public |
 | `POST /auth/setup-owner` | 201 `UserResponse` | setup token |
@@ -414,7 +437,7 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 # Open items
 
 1. Before demo: merge [#143]/[#149]/[#150] · implement supplier writes (§3) · mock-user seed · `/admin` navbar button.
-2. Next: logout denylist [#90] · account update [#92] · recovery/reset [#94] · update [supplier-service.md] D5 to the hard-delete decision.
+2. Next: the rest of [#109] (logout, token handling — its sign-up/OTP screens shipped in [#150]) · logout denylist [#90] · account update [#92], which reuses `OtpService` and the pending-table-per-operation shape · recovery/reset [#94] · update [supplier-service.md] D5 to the hard-delete decision.
 3. Prepared answers: NFR1.2 email-hashing inconsistency (Part 1 §2) · supplier **rename** vs order history (delete is decided; rename/snapshot question goes to Order Service design).
 
 *Migrated from Lark 2026-09-29 (original frozen); refreshed from the PR record and the 2026-09-29 team meeting. Diffs live on the PRs.*
@@ -427,6 +450,7 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 [#144]: https://github.com/AY2627S1-CS3219-P23/foc/issues/144
 [#148]: https://github.com/AY2627S1-CS3219-P23/foc/issues/148
 [#149]: https://github.com/AY2627S1-CS3219-P23/foc/issues/149
+[#109]: https://github.com/AY2627S1-CS3219-P23/foc/issues/109
 [#150]: https://github.com/AY2627S1-CS3219-P23/foc/issues/150
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
 [supplier-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/supplier-service.md
