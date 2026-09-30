@@ -269,7 +269,7 @@ Applies to every endpoint that changes an account today (`DELETE /users/me`, the
   - `deleted_at` changes only through `softDelete` (on `DELETE /users/me` or an admin's removal), or when logging in within 30 days recovers the account.
   - The lockout counters change only inside login (`LoginAttempts`).
   - `created_at` can't be updated (`updatable = false`).
-- **Allow-list request types:** each request type lists only the fields it accepts. For example, `UpdateRoleRequest` binds only `role`. [#92]'s title says it will follow the same pattern ("allow-list DTOs").
+- **Allow-list request types:** each request type lists only the fields it accepts. For example, `UpdateRoleRequest` binds only `role`.
 
 #### Examples
 
