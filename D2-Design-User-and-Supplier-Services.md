@@ -28,6 +28,12 @@
   2026-09-30, Claude Code (Opus 5.5), Ryan Ang: Part 2 §4's UI note
   updated for PR #158 (the admin dashboard's Suppliers section removed,
   Users only for now) — the author's decision; the tool transcribed it.
+  2026-09-30, Claude Code (Fable 5), Leong Wei Zhi: status refresh
+  against main — the status flowchart, Part 1 §4 callout, Part 2 §2–§5
+  and the open items updated for merged PRs #143 (supplier JWT gate),
+  #150 (OTP email), #153 (supplier CRUD writes) and #155 (demo-account
+  seeder), and for the live /admin nav link. No design decisions; the
+  cited decisions were made in those PRs' reviews.
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -39,25 +45,24 @@ Related: [architecture.md] · [supplier-service.md] · [wireframes] · **[demo s
 ```mermaid
 flowchart LR
     subgraph M["Merged"]
-        UA["user-service: signup · login ·<br/>JWT + RBAC · owner/admin · purge"]
-        SA["supplier-service: schema + seed ·<br/>browse/search/filter/sort/page"]
-        WA["web: auth · suppliers · admin pages"]
+        UA["user-service: signup + OTP email ·<br/>login · JWT + RBAC · owner/admin ·<br/>purge · demo-account seed"]
+        SA["supplier-service: schema + seed ·<br/>browse/search/filter/sort/page ·<br/>JWT role gate · CRUD writes"]
+        WA["web: auth + OTP dialog · suppliers<br/>with admin CRUD modals · admin pages"]
     end
     subgraph R["In review"]
-        OTP["#150 OTP email"]
-        GATE["#143 supplier JWT gate"]
         PROF["#149 profile screens"]
+        UPD["#157 account updates (#92)"]
     end
-    subgraph O["To build"]
-        CRUD["supplier CRUD writes<br/>(hard delete — decided 2026-09-29)"]
-        SEED["mock-user seed for demo"]
+    subgraph O["Deferred"]
+        LOGOUT["logout denylist #90"]
+        RESET["recovery / reset #94"]
     end
     classDef ok fill:#1a7f37,color:#ffffff
     classDef rev fill:#9a6700,color:#ffffff
     classDef gap fill:#cf222e,color:#ffffff
     class UA,SA,WA ok
-    class OTP,GATE,PROF rev
-    class CRUD,SEED gap
+    class PROF,UPD rev
+    class LOGOUT,RESET gap
 ```
 
 ---
@@ -238,7 +243,7 @@ sequenceDiagram
     SS-->>SPA: 403 problem+json
 ```
 
-> 🔴 The supplier-side gate is PR [#143] (in review) — merge before the demo; `main` is CORS-only today.
+The supplier-side gate merged in [#143] (2026-09-29) — the diagram above is live behaviour on `main`, including the ADMIN-or-OWNER rule on writes (owner is admin-equivalent, decided in that PR's review).
 
 ## §5 User profile management — `F2`
 
@@ -395,16 +400,16 @@ Key patterns (all live): paged browse · search by name · filter by category ·
 | --- | --- | --- |
 | `GET /suppliers?search=&category=&lat=&lng=&page=&size=&sort=` | `PageResponse<SupplierResponse>` — `content[] {id, name, location, latitude, longitude, categories[], openingTime "HH:mm", closingTime "HH:mm", description, imageUrl}` + `page, size, totalElements, totalPages`; defaults size 20, name asc | any authenticated ([#143]) |
 | `GET /suppliers/categories` | `string[]` — distinct categories, used only by the filter dropdown | any authenticated |
-| `POST /suppliers` (to build) | 201 `SupplierResponse` | ADMIN |
-| `PUT /suppliers/{id}` (to build) | 200 `SupplierResponse` | ADMIN |
-| `DELETE /suppliers/{id}` (to build) | 204 | ADMIN |
+| `POST /suppliers` | 201 `SupplierResponse` | ADMIN/OWNER |
+| `PUT /suppliers/{id}` | 200 `SupplierResponse` | ADMIN/OWNER |
+| `DELETE /suppliers/{id}` | 204 (hard delete) | ADMIN/OWNER |
 
 Denied requests: missing/invalid token → 401, wrong role → 403 — problem+json with the reason in `detail` (a regular user calling a restricted endpoint directly gets the 403, not a hidden button).
 
 ## §3 CRUD operations in the backend — `F1.1`
 
-- **Delete semantics — decided (team meeting, 2026-09-29):** F1.1.3 is a **hard delete**. Future guard once the Order Service exists: deleting a supplier with outstanding orders is **rejected with an error** — referential integrity by refusal, not soft-delete. (Closes [supplier-service.md] D5; doc update pending.)
-- With D5 closed, the three write endpoints above are unblocked ([#106]) — target: before the demo.
+- **Delete semantics — decided (team meeting, 2026-09-29):** F1.1.3 is a **hard delete**. Future guard once the Order Service exists: deleting a supplier with outstanding orders is **rejected with an error** — referential integrity by refusal, not soft-delete. ([supplier-service.md] D5 records the decision.)
+- The three write endpoints **shipped in [#153]** (merged 2026-09-30, closing [#106]): Bean Validation on `SupplierRequest`, 404 problem+json for a missing id, and a `demo-crud.sh` walkthrough alongside the service.
 - **Backend works without the UI:** every operation above is demoable with curl while the web container is stopped — the **[demo script](D2-Demo-Script)** logs in against user-service for a real JWT, then drives every supplier endpoint, showing accepted and rejected calls.
 
 ## §4 End-to-end integration
@@ -413,13 +418,13 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 
 - **UI reflects the role** — non-admins see no "add supplier" button and no edit/delete on supplier cards — **and the backend enforces it independently**: the same action via curl returns 403 problem+json. Restricted buttons are hidden *and* the endpoints are gated (the mentor's "merely hidden in the UI?" question).
 - Accepted/rejected pairs per role are scripted in the [demo script](D2-Demo-Script).
-- UI todo before demo: navbar button to `/admin`; supplier management lives on the Suppliers page (add, plus edit/delete on supplier cards). The admin dashboard shows only the Users section for now — its Suppliers section was removed ([#158], Ryan Ang, 2026-09-30).
+- UI in place: the **Admin Dashboard** nav link / mobile tab appears for ADMIN and OWNER ([#147]); supplier management lives on the Suppliers page (add, plus edit/delete on supplier cards — modals shipped with [#153]). The admin dashboard shows only the Users section for now — its Suppliers section was removed ([#158], Ryan Ang, 2026-09-30).
 
 ## §5 Responsive supplier-management UI — `UI NFR`
 
-- Workflows live on real API data (no mocks): browse, search, filter, sort, paginate, details; admin create/edit/delete modals wired once §3's endpoints land.
+- Workflows live on real API data (no mocks): browse, search, filter, sort, paginate, details; admin create/edit/delete modals wired to §3's endpoints ([#153]).
 - Desktop `NavBar` / mobile bottom `TabBar`; every screen at both widths.
-- Demo prep: **seed mock users** — 1 owner, 2–3 admins, ~100 users (user-service) — so pagination, search and role scenarios look real.
+- Demo data: **seeded** ([#155]) — `DemoAccountsSeeder` inserts 1 owner, 3 admins and 100 users at startup when `USER_SEED_DEMO=true` (off by default; passwords documented in the user-service README, local/demo only) — so pagination, search and role scenarios look real.
 
 ---
 
@@ -439,8 +444,8 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 
 # Open items
 
-1. Before demo: merge [#143]/[#149]/[#150] · implement supplier writes (§3) · mock-user seed · `/admin` navbar button.
-2. Next: the rest of [#109] (logout, token handling — its sign-up/OTP screens shipped in [#150]) · logout denylist [#90] · account update [#92], which reuses `OtpService` and the pending-table-per-operation shape · recovery/reset [#94] · update [supplier-service.md] D5 to the hard-delete decision.
+1. Before demo: merge [#149] (profile screens) and, if ready, [#157] ([#92]'s account updates). Everything else on the old list has merged — [#143], [#150], supplier writes ([#153]), the demo seed ([#155]), the `/admin` nav link ([#147]).
+2. Next: the rest of [#109] (logout, token handling — its sign-up/OTP screens shipped in [#150]) · logout denylist [#90] · account update [#92] — in review as [#157], reusing `OtpService` and the pending-table-per-operation shape · recovery/reset [#94].
 3. Prepared answers: NFR1.2 email-hashing inconsistency (Part 1 §2) · supplier **rename** vs order history (delete is decided; rename/snapshot question goes to Order Service design).
 
 *Migrated from Lark 2026-09-29 (original frozen); refreshed from the PR record and the 2026-09-29 team meeting. Diffs live on the PRs.*
@@ -455,6 +460,10 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 [#149]: https://github.com/AY2627S1-CS3219-P23/foc/issues/149
 [#109]: https://github.com/AY2627S1-CS3219-P23/foc/issues/109
 [#150]: https://github.com/AY2627S1-CS3219-P23/foc/issues/150
+[#147]: https://github.com/AY2627S1-CS3219-P23/foc/issues/147
+[#153]: https://github.com/AY2627S1-CS3219-P23/foc/pull/153
+[#155]: https://github.com/AY2627S1-CS3219-P23/foc/pull/155
+[#157]: https://github.com/AY2627S1-CS3219-P23/foc/pull/157
 [#158]: https://github.com/AY2627S1-CS3219-P23/foc/pull/158
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
 [supplier-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/supplier-service.md
