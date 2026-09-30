@@ -25,6 +25,9 @@
   discarded-when-unusable row, and the 202 field the SPA's OTP dialog
   needs). The decisions are the author's, taken via options Q&A in that
   PR and cited inline; the tool transcribed them.
+  2026-09-30, Claude Code (Opus 5.5), Ryan Ang: Part 2 §4's UI note
+  updated for PR #158 (the admin dashboard's Suppliers section removed,
+  Users only for now) — the author's decision; the tool transcribed it.
   Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
@@ -410,7 +413,7 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 
 - **UI reflects the role** — non-admins see no "add supplier" button and no edit/delete on supplier cards — **and the backend enforces it independently**: the same action via curl returns 403 problem+json. Restricted buttons are hidden *and* the endpoints are gated (the mentor's "merely hidden in the UI?" question).
 - Accepted/rejected pairs per role are scripted in the [demo script](D2-Demo-Script).
-- UI todo before demo: navbar button to `/admin`; supplier management appears both on supplier cards (edit/delete) and as an admin-dashboard section.
+- UI todo before demo: navbar button to `/admin`; supplier management lives on the Suppliers page (add, plus edit/delete on supplier cards). The admin dashboard shows only the Users section for now — its Suppliers section was removed ([#158], Ryan Ang, 2026-09-30).
 
 ## §5 Responsive supplier-management UI — `UI NFR`
 
@@ -452,6 +455,7 @@ Full flow: login → JWT → supplier API → database, with role-appropriate ou
 [#149]: https://github.com/AY2627S1-CS3219-P23/foc/issues/149
 [#109]: https://github.com/AY2627S1-CS3219-P23/foc/issues/109
 [#150]: https://github.com/AY2627S1-CS3219-P23/foc/issues/150
+[#158]: https://github.com/AY2627S1-CS3219-P23/foc/pull/158
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
 [supplier-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/supplier-service.md
 [wireframes]: https://github.com/AY2627S1-CS3219-P23/foc/tree/main/web/docs/wireframes
