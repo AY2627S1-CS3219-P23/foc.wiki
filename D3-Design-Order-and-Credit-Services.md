@@ -14,6 +14,14 @@
   against the live issue list; unassigned work is flagged, not
   assigned, by this document.
   Reviewed by: Leong Wei Zhi (at wiki publish).
+  2026-10-10, Claude Code (Opus 5.5), Ryan Ang: the Credit content
+  (architecture slice, Part 1 §3 and §6, Part 2 §1-§5, Part 3 §1 and
+  §3, the demo row and open items that depend on them) brought in line
+  with docs/credit-service.md after the saga redesign merged in PR #163.
+  Transcribed from that doc and from PR #166 / #168; the tool made no
+  design decisions. Order-side consequences are flagged for the Order
+  owner, not decided here.
+  Reviewed by: Ryan Ang (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
@@ -26,7 +34,7 @@ flowchart LR
     subgraph M["Merged (foundation D3 builds on)"]
         UA["user-service · supplier-service ·<br/>web SPA · compose stack"]
         NA["notification pipeline: RabbitMQ consumer ·<br/>dedupe · retry/DLQ · STOMP push"]
-        CO["foc-contracts: 7 request events ·<br/>registry · JSON fixtures"]
+        CO["foc-contracts: 9 request + 2 credit events ·<br/>registry · JSON fixtures"]
     end
     subgraph P["Planned (the D3 build)"]
         ORD["order-service #12–#21 #55 #38"]
@@ -70,7 +78,7 @@ Standing allocation ([README] table) crossed with the live issue list (checked 2
 
 # Architecture (D3 slice)
 
-The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the one async path. One domain and one database per service; services interact only via published APIs (database-per-service, no gateway — browser calls each service directly).
+The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the async paths. One domain and one database per service; services interact only via published APIs (database-per-service, no gateway — browser calls each service directly).
 
 ```mermaid
 flowchart LR
@@ -80,14 +88,15 @@ flowchart LR
     USR["User Service"]
     SUP["Supplier Service"]
     NOT["Notification Service"]
-    MQ[/"RabbitMQ<br/>request-events"/]
+    MQ[/"RabbitMQ<br/>request-events · credit-events"/]
     ODB[("order-db (open)")]
     CDB[("credit-db")]
     WEB --> ORD
     WEB --> CRD
-    USR -->|"provision F1.1"| CRD
     ORD -->|"validate pickup F1.1.1 ·<br/>1 km rule F8.1"| SUP
-    ORD -->|"reserve · release · transfer"| CRD
+    MQ ==>|"submitted · completed ·<br/>cancelled · expired"| CRD
+    CRD ==>|"credit.reserved ·<br/>credit.reservation-rejected"| MQ
+    MQ ==>|"reservation replies"| ORD
     ORD ==>|"event per transition F0.2"| MQ
     MQ ==> NOT
     NOT ==>|"STOMP ≤5 s NFR1"| WEB
@@ -163,7 +172,10 @@ What happens when referenced data changes is the question D2 explicitly punted h
 
 ```mermaid
 stateDiagram-v2
-    [*] --> CREATED : POST /requests (reserve credits)
+    [*] --> PENDING : POST /requests (publishes request.submitted)
+    PENDING --> CREATED : credit.reserved
+    PENDING --> REJECTED : credit.reservation-rejected
+    PENDING --> CANCELLED : no reply within the waiting time
     CREATED --> ACCEPTED : courier accepts (F3.1)
     ACCEPTED --> CREATED : courier cancels (F5.2, relist)
     ACCEPTED --> COLLECTED : courier marks collected (F4.1)
@@ -171,26 +183,37 @@ stateDiagram-v2
     CREATED --> CANCELLED : requester cancels (F5.1)
     CREATED --> EXPIRED : deadline passes (F6.1)
     ACCEPTED --> EXPIRED : deadline passes before collect (F6.2)
+    REJECTED --> [*]
     COMPLETED --> [*]
     CANCELLED --> [*]
     EXPIRED --> [*]
 ```
 
+**(chosen: the credit side of every transition is a saga by choreography — [credit-service.md] D7–D9, [#163].)** Order makes **no synchronous call** to the Credit Service. It publishes request events and reacts to `credit.reserved` or `credit.reservation-rejected`; a new request starts as `PENDING` and is hidden from couriers until the reservation is confirmed.
+
 Every transition is **atomic inside the service** — a compare-and-set on the current state (mechanism: §6); the loser of any race gets `409 Conflict` problem+json naming the actual state. Every transition publishes exactly one event (F0.2). `CourierArrived` is an **additional non-state event** sent while `COLLECTED` (F4.1.1–F4.1.2) — it notifies the requester and starts the F7.2 clock, but is not a state of its own.
 
-| From → To | Trigger | Who may trigger | Conditions | Credit op (sync, idempotent by `requestRef`) | Event | Invalid attempt → |
+| From → To | Trigger | Who may trigger | Conditions | Credit effect (async, on the event; keyed by the request ID) | Event | Invalid attempt → |
 | --- | --- | --- | --- | --- | --- | --- |
-| — → CREATED | `POST /requests` | any authenticated user (becomes requester) | supplier exists (F1.1.1) · deadline in future (F1.1.2) · integer reward ≥ 1 (F1.1.3) · reservation succeeds (F1.1.4) | `reserve` | `RequestCreated` | 400 field errors · 422 insufficient balance (creation rejected, Credit F2.1.3) |
+| — → PENDING | `POST /requests` | any authenticated user (becomes requester) | supplier exists (F1.1.1) · deadline in future (F1.1.2) · integer reward ≥ 1 (F1.1.3) | reserve, or record the refusal | `RequestSubmitted` | 400 field errors |
+| PENDING → CREATED | `credit.reserved` arrives | system | state PENDING | — (now held) | `RequestCreated` | a reply for a request no longer PENDING is ignored |
+| PENDING → REJECTED | `credit.reservation-rejected` arrives | system | state PENDING | — (nothing held) | `RequestRejected` | same |
+| PENDING → CANCELLED | no reply within Order's waiting time | system | state PENDING | release (records the request as released even if nothing was reserved, so a late reservation cannot happen) | `RequestCancelled` | — |
 | CREATED → ACCEPTED | `POST /requests/{id}/accept` | any user **except the requester** | state still CREATED (single winner, §6) · 1 km rule against the courier's active requests (F8.1) | — (reservation already held) | `RequestAccepted` | 403 self-accept · 409 already taken/terminal · 422 proximity |
 | ACCEPTED → COLLECTED | `POST /requests/{id}/collect` | assigned courier only | state ACCEPTED | — | `RequestCollected` | 403 not the courier · 409 wrong state |
 | (no change) | `POST /requests/{id}/arrive` | assigned courier only | state COLLECTED | — | `CourierArrived` (starts F7.2 clock) | 403 / 409 |
-| COLLECTED → COMPLETED | `POST /requests/{id}/complete` or scheduler 1 h after arrival (F7.2) | requester, or system | state COLLECTED | `transfer` → courier | `RequestCompleted` | 403 not the requester · 409 wrong state · duplicate: idempotent, recorded outcome returned (Credit NFR2.2.1) |
-| ACCEPTED → CREATED | `POST /requests/{id}/cancel` | assigned courier | before collection (F5.2.2 rejects once COLLECTED) | — (reservation stays held; request relists, F5.2.1) | `RequestCancelled` (courier-withdrawal payload) | 403 / 409 |
-| CREATED → CANCELLED | `POST /requests/{id}/cancel` | requester | state CREATED only (F5.1.1) | `release` | `RequestCancelled` | 403 / 409 (e.g. accepted first) |
-| CREATED → EXPIRED | expiry mechanism (open, §P2.5 table E) | system | deadline passed, never accepted (F6.1) | `release` | `RequestExpired` | — (accept arriving after expiry gets 409) |
-| ACCEPTED → EXPIRED | expiry mechanism | system | deadline passed before collection (F6.2) | `release` | `RequestExpired` | — |
+| COLLECTED → COMPLETED | `POST /requests/{id}/complete` or scheduler 1 h after arrival (F7.2) | requester, or system | state COLLECTED | transfer → courier | `RequestCompleted` | 403 not the requester · 409 wrong state · a redelivered event changes nothing in Credit (Credit NFR2.2.1) |
+| ACCEPTED → CREATED | `POST /requests/{id}/cancel` | assigned courier | before collection (F5.2.2 rejects once COLLECTED) | — (reservation stays held; request relists, F5.2.1) | **(open — Order owner)**: not `request.cancelled`, which the Credit Service treats as final and releases on ([credit-service.md] "What this design needs from other services") | 403 / 409 |
+| CREATED → CANCELLED | `POST /requests/{id}/cancel` | requester | state CREATED only (F5.1.1) | release | `RequestCancelled` | 403 / 409 (e.g. accepted first) |
+| CREATED → EXPIRED | expiry mechanism (open, §P2.5 table E) | system | deadline passed, never accepted (F6.1) | release | `RequestExpired` | — (accept arriving after expiry gets 409) |
+| ACCEPTED → EXPIRED | expiry mechanism | system | deadline passed before collection (F6.2) | release | `RequestExpired` | — |
 
 COLLECTED never expires (F6.3). F6.4 re-release of an expired request = a brand-new `POST /requests` (new reservation, new id).
+
+> ✍️ Flags for the Order owner (from [credit-service.md], "What this design needs from other services" and "Requirements to revise"):
+> 1. `PENDING` and `REJECTED` are two states beyond D1's six. §1's schema and §4's queries above still list the six; Order F0.1, F1.1, F1.1.4 and Credit F2.1.3 need rewording by the team.
+> 2. An insufficient balance is no longer a 422 on `POST /requests`: the request is accepted as `PENDING` and ends `REJECTED` shortly after.
+> 3. The waiting time before a `PENDING` request is cancelled is Order's to set.
 
 ## §4 API design — query patterns — `F2 · NFR1.1`
 
@@ -232,12 +255,12 @@ Two checks on every mutating call, both backend-enforced (never only hidden UI c
 | Two couriers accept simultaneously | exactly one row updated; other sees 0 rows → 409 | one commit wins; loser gets `OptimisticLockException` → mapped to 409 | second blocks until first commits, then fails the state check |
 | Accept vs cancel/expiry at the same instant | same single-statement guarantee | same, via version bump | same, via lock ordering |
 | Extra reads/retries | none | retry loop on conflict | lock held across the transaction |
-| Repo precedent (factual) | — | [credit-service.md] D2 and user-service ([#135]) both use `@Version` | — |
+| Repo precedent (factual) | — | user-service ([#135]) uses `@Version` | [credit-service.md] D2 uses pessimistic row locks |
 
 Corner cases (answered identically under any option, because every transition is one atomic CAS):
 
-- **Acceptance arrives together with cancellation/expiry:** both race on `status='CREATED'`; exactly one wins, the other returns 409 with the actual state. If expiry wins, `release` has already run; a late accept cannot resurrect the request (terminal state).
-- **Completion submitted twice** (double-click, or manual confirm racing the F7.2 auto-complete): the state CAS admits one `COLLECTED→COMPLETED`; both paths call `transfer` with the same `requestRef`, and the Credit Service returns the recorded outcome for the repeat (Credit NFR2.2.1) — one payment, ever.
+- **Acceptance arrives together with cancellation/expiry:** both race on `status='CREATED'`; exactly one wins, the other returns 409 with the actual state. If expiry wins, `request.expired` is published and the Credit Service releases; a late accept cannot resurrect the request (terminal state).
+- **Completion submitted twice** (double-click, or manual confirm racing the F7.2 auto-complete): the state CAS admits one `COLLECTED→COMPLETED`; only the winner publishes `request.completed`, and a redelivered copy changes nothing in the Credit Service (Credit NFR2.2.1) — one payment, ever.
 - **Courier cancels while requester confirms completion:** cancel requires ACCEPTED, complete requires COLLECTED — disjoint preconditions, so no interleaving produces both.
 
 ---
@@ -248,52 +271,80 @@ Corner cases (answered identically under any option, because every transition is
 
 **(chosen: PostgreSQL + Spring Data JPA — [credit-service.md] D1, with `@Transactional` for F5/NFR2.1.)** SQL over NoSQL because the core operations are multi-row invariant-preserving transactions: a transfer touches two accounts, a held-credits record, credit lots and two history rows **in one commit**. The closed-economy invariant (`Σ available + reserved + pool = credits ever created`) is checked over exactly these rows.
 
-> ✍️ [architecture.md] still lists the Credit DB engine under "Decisions still open" — stale against [credit-service.md] D1. Ryan to strike it (with person/date) when the first credit-service PR lands.
-
-Data model ([credit-service.md] Entities, transcribed):
+Data model ([credit-service.md] "Database", transcribed; it is the Flyway V1 schema merged in [#166]). User and request IDs are opaque strings, since they belong to other services:
 
 ```mermaid
 erDiagram
-    CreditAccount {
-        bigint userId UK "req - idempotent provisioning key"
-        int available "req"
-        int reserved "req"
-        bigint version "req - optimistic lock (D2)"
+    credit_account ||--o{ credit_reservation : "requester of"
+    credit_account ||--o{ credit_lot : owns
+    credit_account ||--o{ credit_history : "has"
+    credit_reservation ||--o{ credit_reservation_slice : "taken from"
+ 
+    credit_account {
+        varchar user_id PK
+        integer available "CHECK >= 0"
+        integer reserved "CHECK >= 0"
+        timestamptz created_at
     }
-    Reserved {
-        text requestRef UK "req - one row per request"
-        bigint requesterId "req"
-        bigint courierId "opt - set at transfer"
-        int amount "req"
-        text status "req - HELD / TRANSFERRED / RELEASED"
+    credit_reservation {
+        varchar request_ref PK "the order's ID"
+        varchar requester_id FK
+        varchar courier_id FK "null until transfer, required when TRANSFERRED"
+        integer amount "CHECK > 0 while HELD"
+        varchar status "HELD, REJECTED, TRANSFERRED, RELEASED"
+        timestamptz created_at
+        timestamptz settled_at "null while HELD"
     }
-    CreditLot {
-        bigint lotId PK "req"
-        bigint ownerId "req"
-        int remaining "req - FIFO spend (D4)"
-        timestamptz earnedAt "req"
-        timestamptz expiresAt "opt - null = never (sign-up credits)"
+    credit_reservation_slice {
+        bigint id PK
+        varchar request_ref FK
+        integer amount "CHECK > 0"
+        timestamptz earned_at
+        timestamptz expires_at "null = never"
     }
-    CreditHistoryEntry {
-        bigint id PK "req"
-        bigint userId "req"
-        text type "req - PROVISION/RESERVE/RELEASE/TRANSFER/EXPIRY/REDISTRIBUTION"
-        int amount "req"
-        text requestRef "opt - null for non-request events"
-        timestamptz timestamp "req"
+    credit_lot {
+        bigint id PK
+        varchar owner_id FK
+        integer remaining "CHECK > 0"
+        timestamptz earned_at
+        timestamptz expires_at "null = never"
     }
-    CreditAccount ||--o{ CreditLot : owns
-    CreditAccount ||--o{ CreditHistoryEntry : records
-    Reserved }o--|| CreditAccount : "holds from"
+    credit_history {
+        bigint id PK
+        varchar user_id FK
+        varchar type
+        integer amount "CHECK > 0"
+        varchar request_ref "null if not for a request"
+        timestamptz occurred_at
+    }
+    common_pool {
+        smallint id PK "always 1"
+        integer balance "CHECK >= 0"
+    }
+    redistribution_run {
+        char period PK "e.g. 2026-10"
+        integer distributed
+        integer remainder
+        timestamptz ran_at
+    }
+    outbox_event {
+        uuid event_id PK
+        varchar event_type
+        text payload
+        timestamptz created_at
+        timestamptz sent_at "null = not yet published"
+    }
 ```
 
-**Reserved vs total consistency:** `available` and `reserved` are columns on one account row, updated in the same transaction as the `Reserved` status flip and the lot slices — a reservation is never reflected in one place and not the other. `@Version` on the account rejects racing writers (D2); the unique `requestRef` makes every reserve/release/transfer idempotent and duplicate-detectable (D3, NFR2.2).
+Beyond the account, the held-credits record, the lots and the history, the schema holds the slices a reservation drew from each lot, the common pool, one row per month already redistributed (`redistribution_run`), and the outbox of replies waiting to be published (`outbox_event`, D10). A held-credits record has four statuses: `HELD`, `REJECTED` (a refusal, recorded so a redelivery gets the same answer), `TRANSFERRED` and `RELEASED`. A transfer writes two history rows, `TRANSFER_OUT` for the requester and `TRANSFER_IN` for the courier.
+
+**Reserved vs total consistency:** `available` and `reserved` are columns on one account row, updated in the same transaction as the held-credits record and its lot slices — a reservation is never reflected in one place and not the other. Total is never stored; it is `available + reserved` when read. **Pessimistic row locks** in a fixed order (the record, then accounts by ascending user ID, then the common pool) make competing operations queue instead of reading stale balances (D2); the `request_ref` primary key makes every reserve/release/transfer happen once per request (D3, NFR2.2).
 
 ## §2 Initial credit allocation — `F1.1 · User F1`
 
-**(chosen: User Service calls the Credit Service synchronously at sign-up verification; idempotent by unique `userId` — [credit-service.md] D6, [architecture.md] dependency table.)** Provisioning creates the account `available = N, reserved = 0` exactly once — a repeated call (user retries, duplicate submit) finds the existing `userId` row and returns the recorded outcome, so no double allocation.
+**(chosen: get-or-create inside the Credit Service, idempotent by the unique user ID — [credit-service.md] D6, [#163].)** The User Service makes **no call** at sign-up. The account is created with `available = 5, reserved = 0`, as one non-expiring lot, the first time a trusted user ID is seen: a balance or history read (the JWT's user), or the first request event that names the user. The `user_id` primary key makes this happen once per user — a repeat finds the existing row and allocates nothing.
 
-**(open)** — the allocation **amount**. D1 committed to 5; the D3 brief asks that the allocation be "reasonable and not too paltry". Either way the value becomes configuration (`CREDIT_INITIAL_ALLOCATION` in `.env`), not code:
+**(chosen: 5 — [credit-service.md] D6, as D1 F1.1 committed.)** The amounts that were compared:
 
 |   | 5 (as per D1 F1.1) | 20 | 50 |
 | --- | --- | --- | --- |
@@ -301,7 +352,7 @@ erDiagram
 | D1 document change needed | none | amend F1.1/F1.1.2 | amend F1.1/F1.1.2 |
 | Effect on closed economy | smaller circulating pool; new users must courier early to spend more | mid | larger float per account |
 
-**(open)** — behaviour when sign-up succeeds but provisioning fails or is delayed (the mentor's explicit probe):
+**(chosen: provision on first sight of the user, the third column — [credit-service.md] D6.)** With no sign-up call there is no "sign-up succeeded but provisioning failed" step left to handle. The options that were compared:
 
 |   | Fail the sign-up verify step | Accept sign-up, retry provisioning async | Lazy-provision on first credit read |
 | --- | --- | --- | --- |
@@ -310,39 +361,64 @@ erDiagram
 | Extra moving parts | none | retry queue/scheduler in user-service | provisioning path in a read endpoint |
 | Invariant | every verified account has an account row | eventually | eventually |
 
-Either non-blocking option keeps the idempotent-by-`userId` guarantee — a retry can never allocate twice.
+As decided, "first credit read" is wider than the column says: the first request event naming the user creates the account too, so a user who submits a request before ever opening their balance is still provisioned.
 
 ## §3 Reservation, transfer, release — `F2 · F3 · F5 · NFR2`
 
-All three are single **`@Transactional`** units in the idempotent operations service ([credit-service.md]):
+**(chosen: a saga between the Order and Credit Services, by choreography — [credit-service.md] D7–D9, [#163].)** No synchronous call exists between the two services. Each operation is one **`@Transactional`** unit in the Credit Service, started by a request event and keyed by the request ID; a reservation's reply is written to an outbox table in the same transaction and published from there (D10).
 
-- **Reserve** (request creation): load account with sufficient `available ≥ amount` (F2.1.2/F2.1.3 — checked in-transaction, so no interleaving can drive `available` below zero), move amount available→reserved, write the `Reserved` row (`HELD`) with its FIFO lot slices, append history. Insufficient balance → the whole creation is rejected (Order F1.1.4).
-- **Release** (cancel/expiry): `HELD → RELEASED`, amount returns to `available` into the lots it came from. A repeat, or a release after transfer, hits the status check and returns the recorded outcome/409.
-- **Transfer** (completion): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4), two history rows. Sequence and failure matrix are in [credit-service.md] §"Atomicity, idempotency and concurrency" — crash mid-transfer rolls back whole (F5.1.1); Order's timeout-retry with the same `requestRef` gets the recorded outcome (NFR2.2.1).
+- **Reserve** (`request.submitted`): with enough available balance (F2.1.2/F2.1.3 — checked in-transaction, under the account's row lock), the amount moves available→reserved, a `HELD` record is written with the lots it drew from, soonest expiry first (D4), and `credit.reserved` is published. Otherwise a `REJECTED` record is written and `credit.reservation-rejected` is published, and Order ends the request as `REJECTED` (Order F1.1.4). The answer is no longer immediate — the request waits as `PENDING` ([credit-service.md] "Requirements to revise").
+- **Release** (`request.cancelled`, `request.expired`): `HELD → RELEASED`; each slice returns to `available` as a lot with its original expiry. A repeat changes nothing. With no record yet, an amount-0 `RELEASED` record is written so a late `request.submitted` is ignored.
+- **Transfer** (`request.completed`): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4), two history rows. A repeat changes nothing (NFR2.2.1); a crash mid-transfer rolls back whole and the unacknowledged event is redelivered (F5.1.1).
+
+What each event does in every record status is the table in [credit-service.md] "How each event is handled"; the failure matrix is its "Failure and retry behaviour".
 
 ```mermaid
 sequenceDiagram
     participant R as Requester (web)
     participant O as Order Service
+    participant B as RabbitMQ
     participant C as Credit Service
     R->>O: POST /requests/{id}/complete
     O->>O: CAS COLLECTED→COMPLETED (one winner)
-    O->>C: POST transfer(requestRef, courierId)
+    O-->>R: 200
+    O-)B: request.completed (request-events)
+    B-)C: delivered to Credit's own queue
     C->>C: one tx: HELD→TRANSFERRED, reserved−, available+ (new lot), 2 history rows
-    C-->>O: 200 outcome
-    O-->>R: 200 (balances visible ≤5 s, NFR1.1)
-    Note over O,C: retry with same requestRef → recorded outcome, no second payment
+    C-->>B: ack after commit (balances visible ≤5 s, NFR1.1)
+    Note over B,C: same event redelivered → record already TRANSFERRED, no second payment
 ```
 
 ## §4 Interfaces and who may call them — `F4 · User F8.1`
 
 | Interface | Operations | Callers |
 | --- | --- | --- |
-| **Credit account REST API** | own balances (F4.1), transaction history + filters (F4.1.2–3) | Web (JWT caller's own data) |
-| **Internal credit operations API** | `provision` | User Service only (sign-up, §2) |
-| | `reserve` / `release` / `transfer` | Order Service only (§3, keyed by `requestRef`) |
+| **Credit account REST API** (read-only) | `GET /credits/me` — own balances (F4.1) · `GET /credits/me/history` — own transaction history, paged, with amount and date-range filters (F4.1.2–3) | Web (the JWT caller's own data only) |
+| **Request events consumed** (`request-events` exchange) | `request.submitted` → reserve · `request.completed` → transfer · `request.cancelled` / `request.expired` → release | published by the Order Service |
+| **Reply events published** (`credit-events` exchange) | `credit.reserved` · `credit.reservation-rejected` | consumed by the Order Service |
 
-How "internal" is enforced is part of the (open) networking hardening in Part 4 §5 — today every service port is published on loopback for dev; at minimum the operations API requires a service-level credential or network separation before deployment beyond compose.
+There is **no internal operations API**: the User Service does not provision (§2) and the Order Service does not call reserve, release or transfer (§3). The REST API changes no balance, apart from creating the caller's account on first read (§2).
+
+The REST contract, as proposed in [#168] (not merged yet — [credit-service.md] "Read API contract" once it is):
+
+```json
+GET /credits/me
+{ "available": 5, "reserved": 0, "total": 5 }
+
+GET /credits/me/history?page=&size=&minAmount=&maxAmount=&from=&to=
+{
+  "content": [
+    { "id": 42, "type": "RESERVE", "amount": 3, "requestRef": "r-1", "occurredAt": "2026-10-10T08:00:00Z" }
+  ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1
+}
+```
+
+- The page is supplier-service's `PageResponse` shape; `page` from 0, `size` default 20, 1 to 100. A page past the last one is 200 with empty `content`.
+- Order is fixed: `occurredAt` descending, then `id` descending. No sort parameter.
+- Filters are optional and combine: `minAmount` / `maxAmount` inclusive, `from` inclusive, `to` exclusive. `from` and `to` are full ISO-8601 instants with an offset, like `occurredAt` (`2026-10-10T08:00:00Z`); a date alone is a 400. The web page sends UTC.
+- `amount` is always positive; whether a row is a gain or a loss follows from `type`. `requestRef` is null for rows not about a request.
+- 400 problem+json for an invalid filter, a `page` below 0 or a `size` outside 1 to 100; 401 for a missing or invalid token; never 404: an account always exists, and no history is an empty page.
 
 ## §5 Cross-service failure & incomplete operations — `NFR2 · Order F1.1.4`
 
@@ -350,11 +426,11 @@ The two mentor scenarios, and what detects/repairs each:
 
 | Scenario | What happens | Detection & resolution |
 | --- | --- | --- |
-| **Credits reserved, but request creation fails to commit** (Order crashes after `reserve` returns) | a `HELD` row exists with no request behind it | the `requestRef` is Order's id for the attempt; on restart/retry the same ref either completes creation or is `release`d; a sweep can list `HELD` refs older than X and reconcile against Order (open — table below) |
-| **Request completed, but Credit temporarily down for `transfer`** | request row says COMPLETED, payment pending | Order retries `transfer` with the same `requestRef` until 200 ([credit-service.md] failure table: "must keep retrying"); idempotency makes the retries safe |
+| **A request is saved, but its reservation never completes** (the event or the reply is lost or delayed, or Credit is down) | the request stays `PENDING`, hidden from couriers | Order saves the request first and only then publishes `request.submitted`, so a reservation never exists without a request behind it. Credit down: the event waits in Credit's durable queue. No reply within Order's waiting time: Order cancels the request and publishes `request.cancelled`, which releases a reservation that happened anyway ([credit-service.md] failure table) |
+| **Request completed, but Credit temporarily down for the transfer** | request row says COMPLETED, payment pending | Order completes regardless; `request.completed` waits in Credit's durable queue and the transfer runs when Credit is back. A failure while processing goes to Credit's retry queue, then its dead-letter queue for inspection (D11). A redelivered event is safe: the record's status lets the transfer happen once |
 | **Account deleted with non-zero balance** (User F3.1.3 purge, F6.1.3 admin removal) | credits would vanish — breaks the closed economy | **(open)** — [credit-service.md] open item, table below |
 
-**(open)** — how Order orders its two effects (local commit + credit call + event), i.e. the consistency pattern:
+**(chosen: transactional outbox + relay — [credit-service.md] "What this design needs from other services", [#163])** — how Order orders its two effects (local commit + event), i.e. the consistency pattern. The Credit Service uses the same pattern for its replies (D10). The options that were compared:
 
 |   | Transactional outbox + relay | Publish/call after commit + periodic reconciliation | Manual repair via DLQ/ops |
 | --- | --- | --- | --- |
@@ -362,6 +438,8 @@ The two mentor scenarios, and what detects/repairs each:
 | Duplicate events produced | yes (at-least-once) — safe: consumer dedupes by `eventId` (D4/D19, already built) | yes — same safety | n/a |
 | New infrastructure | outbox table + poller in order-service | sweep job comparing states | none |
 | Repo precedent (factual) | none yet — order-service is the system's first event **producer** | the sweep pattern matches the three existing `@Scheduled` jobs | DLQ already exists ([notification-service.md] D7) |
+
+> ✍️ Order owner: the outbox above is a requirement the Credit design places on order-service (a lost `request.submitted` strands a request; a lost `request.completed` leaves a courier unpaid). Confirm it when the producer is built.
 
 **(open)** — account closure → credit cleanup:
 
@@ -377,15 +455,15 @@ The two mentor scenarios, and what detects/repairs each:
 
 ## §1 Which workflow, and why not synchronous — `F0.2 · Notif F1`
 
-**(chosen: request state-change fan-out — Order publishes one event per transition; Notification consumes, stores, and pushes to both parties. The consumer half is merged and tested; Order is the missing producer.)** Candidates considered in the team record:
+**(chosen: request state-change fan-out — Order publishes one event per transition; Notification consumes, stores, and pushes to both parties. The consumer half is merged and tested; Order is the missing producer.)** The Order↔Credit saga (Part 2 §3) is a second event-driven workflow on the same broker. Candidates considered in the team record:
 
 | Workflow | Sync or async | Why |
 | --- | --- | --- |
 | Request state change → notify requester & courier | **async** (this one) | the business op must not wait for, or fail because of, notification delivery (Notif F1.4); fan-out to parties the producer shouldn't know about (F1.2–F1.3); ≤5 s visibility (Order NFR1) needs push, not polling |
-| Credit reserve/transfer | sync REST (D7, [credit-service.md]) | the caller needs the outcome *now* — creation must be rejected on insufficient balance (F1.1.4) |
-| Sign-up credit provisioning | sync REST (D6) | same: the result gates the flow, and idempotency makes retry trivial |
+| Credit reserve / transfer / release | **async** (saga by choreography — D7–D9 in [credit-service.md]) | no synchronous call exists between Order and Credit: Order publishes `request.submitted` and the request waits as `PENDING` for `credit.reserved` or `credit.reservation-rejected`; transfer and release follow `request.completed` / `request.cancelled` / `request.expired`. Rejecting creation on insufficient balance (F1.1.4) is therefore no longer immediate ([credit-service.md] "Requirements to revise") |
+| Sign-up credit provisioning | none — no call is made | the Credit Service creates the account the first time it sees the user ID (D6 in [credit-service.md]) |
 
-Participants: **order-service** (producer) → **RabbitMQ** → **notification-service** (consumer) → **web** (STOMP push). Technology **(chosen: RabbitMQ — [notification-service.md] D1)**: at-least-once delivery with persistent messages and durable queues (NFR1.1–1.2), broker-native TTL retry and dead-lettering (D6/D7) — reliability features the team would otherwise hand-build; one extra container in compose is the operational cost.
+Participants: **order-service** (producer) → **RabbitMQ** → **notification-service** (consumer) → **web** (STOMP push). Technology **(chosen: RabbitMQ — [notification-service.md] D1)**: at-least-once delivery with persistent messages and durable queues (NFR1.1–1.2), broker-native TTL retry and dead-lettering (D6/D7) — reliability features the team would otherwise hand-build; one extra container in compose is the operational cost. The saga adds **credit-service** as a second consumer of `request-events` (on its own queue, bound to the four events it acts on) and as the producer on a second topic exchange, `credit-events`, whose replies **order-service** consumes.
 
 ## §2 Event-driven, not message-based — `Notif F1.3`
 
@@ -411,7 +489,7 @@ Flat typed records, no envelope (D17); one canonical identity per event in `Even
 }
 ```
 
-Produced when the matching transition commits in Order (§P1.3 table); consumed by notification-service, which writes one notification per party in `parties[]` and pushes each over STOMP to that user's destination. Seven event types exist (`request.created/accepted/collected/courier-arrived/completed/cancelled/expired`), one record class + one fixture each.
+Produced when the matching transition commits in Order (§P1.3 table); consumed by notification-service, which writes one notification per party in `parties[]` and pushes each over STOMP to that user's destination. Eleven event types exist, one record class + one fixture each: the request events `request.created/accepted/collected/courier-arrived/completed/cancelled/expired`, plus `request.submitted` and `request.rejected` for the saga, and the credit events `credit.reserved` and `credit.reservation-rejected`.
 
 ## §4 Duplicates and ordering — `Notif F2.1`
 
@@ -521,8 +599,8 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 | 2 | P1 state machine | full happy path create→accept→collect→arrive→complete with balances before/after |
 | 3 | P1 authz | self-accept 403 · unrelated-user update 403 · admin read-only — via curl, web stopped |
 | 4 | P1 concurrency | two concurrent accepts → one 200, one 409 (scripted parallel curl) |
-| 5 | P2 allocation | sign-up → provision; repeat the provision call → one allocation (idempotent) |
-| 6 | P2 reserve/transfer/release | create (reserve) → cancel (release) → re-create → complete (transfer); duplicate complete → recorded outcome |
+| 5 | P2 allocation | new user's first balance read creates the account with 5 credits; a second read allocates nothing (idempotent) |
+| 6 | P2 reserve/transfer/release | create (reserve) → cancel (release) → re-create → complete (transfer); duplicate complete → no second payment |
 | 7 | P3 async | event in management UI; duplicate publish deduped; malformed → DLQ; STOMP push ≤5 s |
 | 8 | P4 | `docker compose up -d --build` from clean; stop a DB mid-demo → healthcheck + recovery |
 | 9 | P5 | N2H table + owners |
@@ -535,12 +613,12 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 
 # Open items
 
-1. **Decisions owed (team), each with its table above:** Order DB engine (§P1.1) · snapshot vs reference (§P1.2) · single-winner mechanism (§P1.6) · initial amount + provisioning failure path (§P2.2) · save-vs-publish pattern (§P2.5) · account closure (§P2.5) · migration standardization (§P4.4) · Alastair's N2H (§P5.1).
-2. **Hygiene:** assign the Order/Credit issues on GitHub · strike [architecture.md]'s stale Credit-DB "open" marker when §P2.1 is confirmed · internal-vs-external network split before N5's cloud deploy (§P4.5).
+1. **Decisions owed (team), each with its table above:** Order DB engine (§P1.1) · snapshot vs reference (§P1.2) · single-winner mechanism (§P1.6) · account closure (§P2.5) · migration standardization (§P4.4) · Alastair's N2H (§P5.1).
+2. **Hygiene:** assign the Order/Credit issues on GitHub · internal-vs-external network split before N5's cloud deploy (§P4.5).
 3. **Carried from D2:** logout denylist [#90]/[#151] · recovery/reset [#94] · notification REST [#66] + web STOMP client [#67] (both are D3-adjacent: the ≤5 s NFR demo needs #67).
-4. **Prepared answers if probed:** why no gateway (decided; browser→service direct) · why sync credit calls but async notifications (§P3.1 table) · NFR1.2 email-hashing inconsistency (D2 carry-over).
+4. **Prepared answers if probed:** why no gateway (decided; browser→service direct) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · NFR1.2 email-hashing inconsistency (D2 carry-over).
 
-*Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs.*
+*Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs. Credit content realigned with [credit-service.md] on 2026-10-10 (Ryan); the [D3-Demo-Script] steps for provisioning and the 422 on insufficient balance still describe the earlier synchronous design.*
 
 [#12]: https://github.com/AY2627S1-CS3219-P23/foc/issues/12
 [#13]: https://github.com/AY2627S1-CS3219-P23/foc/issues/13
@@ -591,6 +669,9 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 [#151]: https://github.com/AY2627S1-CS3219-P23/foc/issues/151
 [#154]: https://github.com/AY2627S1-CS3219-P23/foc/issues/154
 [#155]: https://github.com/AY2627S1-CS3219-P23/foc/pull/155
+[#163]: https://github.com/AY2627S1-CS3219-P23/foc/pull/163
+[#166]: https://github.com/AY2627S1-CS3219-P23/foc/pull/166
+[#168]: https://github.com/AY2627S1-CS3219-P23/foc/pull/168
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
 [credit-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/credit-service.md
 [notification-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md
