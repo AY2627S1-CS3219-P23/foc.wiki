@@ -22,6 +22,14 @@
   design decisions. Order-side consequences are flagged for the Order
   owner, not decided here.
   Reviewed by: Ryan Ang (at wiki publish).
+  2026-10-11, Claude Code (Opus 5.5), Ryan Ang: Part 2 §1-§3 and Part 3
+  §6 brought in line with docs/credit-service.md as changed for issue
+  #169 (a release returns credits to the lot they came from, a slice
+  references its lot, a drained lot is kept, the sign-up amount and
+  earned-credit lifetime are configuration, one log line per credit
+  operation). Transcribed from that branch's design doc; the decisions
+  are the team's and the tool made none.
+  Reviewed by: Ryan Ang (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
@@ -271,7 +279,7 @@ Corner cases (answered identically under any option, because every transition is
 
 **(chosen: PostgreSQL + Spring Data JPA — [credit-service.md] D1, with `@Transactional` for F5/NFR2.1.)** SQL over NoSQL because the core operations are multi-row invariant-preserving transactions: a transfer touches two accounts, a held-credits record, credit lots and two history rows **in one commit**. The closed-economy invariant (`Σ available + reserved + pool = credits ever created`) is checked over exactly these rows.
 
-Data model ([credit-service.md] "Database", transcribed; it is the Flyway V1 schema merged in [#166]). User and request IDs are opaque strings, since they belong to other services:
+Data model ([credit-service.md] "Database", transcribed; it is the Flyway V1 schema merged in [#166], amended for [#169] so a slice references its lot and a drained lot is kept). User and request IDs are opaque strings, since they belong to other services:
 
 ```mermaid
 erDiagram
@@ -279,6 +287,7 @@ erDiagram
     credit_account ||--o{ credit_lot : owns
     credit_account ||--o{ credit_history : "has"
     credit_reservation ||--o{ credit_reservation_slice : "taken from"
+    credit_lot ||--o{ credit_reservation_slice : "funded"
  
     credit_account {
         varchar user_id PK
@@ -298,6 +307,7 @@ erDiagram
     credit_reservation_slice {
         bigint id PK
         varchar request_ref FK
+        bigint lot_id FK "the lot the credits came from"
         integer amount "CHECK > 0"
         timestamptz earned_at
         timestamptz expires_at "null = never"
@@ -305,7 +315,7 @@ erDiagram
     credit_lot {
         bigint id PK
         varchar owner_id FK
-        integer remaining "CHECK > 0"
+        integer remaining "CHECK >= 0"
         timestamptz earned_at
         timestamptz expires_at "null = never"
     }
@@ -336,13 +346,13 @@ erDiagram
     }
 ```
 
-Beyond the account, the held-credits record, the lots and the history, the schema holds the slices a reservation drew from each lot, the common pool, one row per month already redistributed (`redistribution_run`), and the outbox of replies waiting to be published (`outbox_event`, D10). A held-credits record has four statuses: `HELD`, `REJECTED` (a refusal, recorded so a redelivery gets the same answer), `TRANSFERRED` and `RELEASED`. A transfer writes two history rows, `TRANSFER_OUT` for the requester and `TRANSFER_IN` for the courier.
+Beyond the account, the held-credits record, the lots and the history, the schema holds the slices a reservation drew from each lot (each slice references its lot, and a lot spent to zero is kept so a release can refill it), the common pool, one row per month already redistributed (`redistribution_run`), and the outbox of replies waiting to be published (`outbox_event`, D10). A held-credits record has four statuses: `HELD`, `REJECTED` (a refusal, recorded so a redelivery gets the same answer), `TRANSFERRED` and `RELEASED`. A transfer writes two history rows, `TRANSFER_OUT` for the requester and `TRANSFER_IN` for the courier.
 
-**Reserved vs total consistency:** `available` and `reserved` are columns on one account row, updated in the same transaction as the held-credits record and its lot slices — a reservation is never reflected in one place and not the other. Total is never stored; it is `available + reserved` when read. **Pessimistic row locks** in a fixed order (the record, then accounts by ascending user ID, then the common pool) make competing operations queue instead of reading stale balances (D2); the `request_ref` primary key makes every reserve/release/transfer happen once per request (D3, NFR2.2).
+**Reserved vs total consistency:** `available` and `reserved` are columns on one account row, updated in the same transaction as the held-credits record and its lot slices — a reservation is never reflected in one place and not the other. Total is never stored; it is `available + reserved` when read. **Pessimistic row locks** in a fixed order (the record, then accounts by ascending user ID, then the common pool) make competing operations queue instead of reading stale balances (D2), and a user's lots are read and changed only under that user's account lock; the `request_ref` primary key makes every reserve/release/transfer happen once per request (D3, NFR2.2).
 
 ## §2 Initial credit allocation — `F1.1 · User F1`
 
-**(chosen: get-or-create inside the Credit Service, idempotent by the unique user ID — [credit-service.md] D6, [#163].)** The User Service makes **no call** at sign-up. The account is created with `available = 5, reserved = 0`, as one non-expiring lot, the first time a trusted user ID is seen: a balance or history read (the JWT's user), or the first request event that names the user. The `user_id` primary key makes this happen once per user — a repeat finds the existing row and allocates nothing.
+**(chosen: get-or-create inside the Credit Service, idempotent by the unique user ID — [credit-service.md] D6, [#163].)** The User Service makes **no call** at sign-up. The account is created with `available = 5, reserved = 0`, as one non-expiring lot, the first time a trusted user ID is seen (the amount is configuration, `CREDIT_SIGN_UP_CREDITS`, default 5, and applies to accounts created after it is set): a balance or history read (the JWT's user), or the first request event that names the user. The `user_id` primary key makes this happen once per user — a repeat finds the existing row and allocates nothing.
 
 **(chosen: 5 — [credit-service.md] D6, as D1 F1.1 committed.)** The amounts that were compared:
 
@@ -367,11 +377,11 @@ As decided, "first credit read" is wider than the column says: the first request
 
 **(chosen: a saga between the Order and Credit Services, by choreography — [credit-service.md] D7–D9, [#163].)** No synchronous call exists between the two services. Each operation is one **`@Transactional`** unit in the Credit Service, started by a request event and keyed by the request ID; a reservation's reply is written to an outbox table in the same transaction and published from there (D10).
 
-- **Reserve** (`request.submitted`): with enough available balance (F2.1.2/F2.1.3 — checked in-transaction, under the account's row lock), the amount moves available→reserved, a `HELD` record is written with the lots it drew from, soonest expiry first (D4), and `credit.reserved` is published. Otherwise a `REJECTED` record is written and `credit.reservation-rejected` is published, and Order ends the request as `REJECTED` (Order F1.1.4). The answer is no longer immediate — the request waits as `PENDING` ([credit-service.md] "Requirements to revise").
-- **Release** (`request.cancelled`, `request.expired`): `HELD → RELEASED`; each slice returns to `available` as a lot with its original expiry. A repeat changes nothing. With no record yet, an amount-0 `RELEASED` record is written so a late `request.submitted` is ignored.
-- **Transfer** (`request.completed`): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4), two history rows. A repeat changes nothing (NFR2.2.1); a crash mid-transfer rolls back whole and the unacknowledged event is redelivered (F5.1.1).
+- **Reserve** (`request.submitted`): with enough available balance (F2.1.2/F2.1.3 — checked in-transaction, under the account's row lock), the amount moves available→reserved, a `HELD` record is written with one slice per lot it drew from, soonest expiry first and the non-expiring sign-up lot last (D4), and `credit.reserved` is published. Otherwise a `REJECTED` record is written and `credit.reservation-rejected` is published, and Order ends the request as `REJECTED` (Order F1.1.4). The answer is no longer immediate — the request waits as `PENDING` ([credit-service.md] "Requirements to revise").
+- **Release** (`request.cancelled`, `request.expired`): `HELD → RELEASED`; each slice returns to the lot it was taken from, so no lot is created and the credits keep their expiry and place in the spend order. A repeat changes nothing. With no record yet, an amount-0 `RELEASED` record is written so a late `request.submitted` is ignored.
+- **Transfer** (`request.completed`): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4; the lifetime is configuration, `CREDIT_EARNED_CREDIT_LIFETIME_MONTHS`), two history rows. A repeat changes nothing (NFR2.2.1); a crash mid-transfer rolls back whole and the unacknowledged event is redelivered (F5.1.1).
 
-What each event does in every record status is the table in [credit-service.md] "How each event is handled"; the failure matrix is its "Failure and retry behaviour".
+What each event does in every record status is the table in [credit-service.md] "How each event is handled"; how lots are spent, returned and expired, with a worked example, is the section of that name; the failure matrix is its "Failure and retry behaviour". The three operations are implemented and tested in [#169]; nothing reaches them end to end until the reply outbox, the listener and the read API land.
 
 ```mermaid
 sequenceDiagram
@@ -504,7 +514,7 @@ Produced when the matching transition commits in Order (§P1.3 table); consumed 
 
 ## §6 Observability and the demo — `Notif F2.3`
 
-In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts), and the DLQ itself as a durable record of exhausted retries (F2.3). Demo (scripted in [D3-Demo-Script]): publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
+In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts), and the DLQ itself as a durable record of exhausted retries (F2.3). The Credit Service logs one line per reserve, transfer and release with the request, the users, the amount and the outcome, and one per account it creates ([#169]). Demo (scripted in [D3-Demo-Script]): publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
 
 ---
 
@@ -618,7 +628,7 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 3. **Carried from D2:** logout denylist [#90]/[#151] · recovery/reset [#94] · notification REST [#66] + web STOMP client [#67] (both are D3-adjacent: the ≤5 s NFR demo needs #67).
 4. **Prepared answers if probed:** why no gateway (decided; browser→service direct) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · NFR1.2 email-hashing inconsistency (D2 carry-over).
 
-*Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs. Credit content realigned with [credit-service.md] on 2026-10-10 (Ryan); the [D3-Demo-Script] steps for provisioning and the 422 on insufficient balance still describe the earlier synchronous design.*
+*Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs. Credit content realigned with [credit-service.md] on 2026-10-10 (Ryan), and on 2026-10-11 for [#169], whose design-doc changes are on the `feat/credit-operations` branch until it merges; the [D3-Demo-Script] steps for provisioning and the 422 on insufficient balance still describe the earlier synchronous design.*
 
 [#12]: https://github.com/AY2627S1-CS3219-P23/foc/issues/12
 [#13]: https://github.com/AY2627S1-CS3219-P23/foc/issues/13
@@ -670,6 +680,7 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 [#154]: https://github.com/AY2627S1-CS3219-P23/foc/issues/154
 [#155]: https://github.com/AY2627S1-CS3219-P23/foc/pull/155
 [#163]: https://github.com/AY2627S1-CS3219-P23/foc/pull/163
+[#169]: https://github.com/AY2627S1-CS3219-P23/foc/issues/169
 [#166]: https://github.com/AY2627S1-CS3219-P23/foc/pull/166
 [#168]: https://github.com/AY2627S1-CS3219-P23/foc/pull/168
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
