@@ -30,6 +30,14 @@
   operation). Transcribed from that branch's design doc; the decisions
   are the team's and the tool made none.
   Reviewed by: Ryan Ang (at wiki publish).
+  2026-10-11, Claude Code (Fable 5), Leong Wei Zhi: the D2-carryover
+  backlog entries and the "no gateway" statements brought in line with
+  issue #151 / PR #176 (logout denylist + OpenResty API gateway, in
+  review) — status flowchart, allocation row, architecture-slice note,
+  Part 4 §5 callout, demo prep lines. The gateway decisions (G1-G10)
+  were made by Leong Wei Zhi via options Q&A and are recorded in
+  docs/gateway.md; the tool transcribed status only.
+  Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
@@ -48,17 +56,17 @@ flowchart LR
         ORD["order-service #12–#21 #55 #38"]
         CRD["credit-service #23–#27 #29 #39 #41"]
         NR["notification REST API #66 ·<br/>web STOMP client #67"]
+        LOGOUT["logout denylist + API gateway<br/>#151/#90 · PR #176 in review"]
     end
     subgraph O["Deferred (carried from D2)"]
-        LOGOUT["logout denylist #90"]
         RESET["recovery / reset #94"]
     end
     classDef ok fill:#1a7f37,color:#ffffff
     classDef plan fill:#9a6700,color:#ffffff
     classDef gap fill:#cf222e,color:#ffffff
     class UA,NA,CO ok
-    class ORD,CRD,NR plan
-    class LOGOUT,RESET gap
+    class ORD,CRD,NR,LOGOUT plan
+    class RESET gap
 ```
 
 > ℹ️ Reading this page: everything marked **(chosen: …)** cites the PR/issue or meeting where the team decided it. Everything marked **(open)** is a pending team decision, presented as a factual comparison table; the "repo lean" row only states what the existing record already does, it is not a recommendation.
@@ -74,7 +82,7 @@ Standing allocation ([README] table) crossed with the live issue list (checked 2
 | Aung Ko Khant | **Order Service build**: [#12] [#13] [#14] [#16] [#17] [#18] [#20] [#21] [#55] [#38] | N4 centralized logging [#47] | Part 1; Part 3 §1/§3 (producer side) |
 | Ryan Ang Jun Wen | **Credit Service build**: [#23] [#24] [#25] [#26] [#27] [#29] [#39] [#41]; strike the stale "Order/Credit DB open" marker in [architecture.md] once §P2.1 is confirmed | N2 request history [#45] (labeled `service: order` — coordinate with Aung) | Part 2 |
 | Leong Wei Zhi | **Notification completion**: REST API [#66], web STOMP client [#67], [#30] [#54] [#137]; D2 leftovers [#112] [#114] [#115] [#116] [#117] | N1 ratings [#44] (labeled `service: user` — coordinate with Kwey) | Part 3 §2/§4–§6; [demo script](D3-Demo-Script); page upkeep |
-| Kwey Xiu Xi | **User Service leftovers**: logout denylist [#151]/[#90], [#94] [#98] [#109] [#138] [#147] [#154] | N5 cloud deployment / CI-CD [#48] (pairs with Part 4) | Part 4 |
+| Kwey Xiu Xi | **User Service leftovers**: [#94] [#98] [#109] [#138] [#147] [#154] (logout denylist [#151]/[#90] left this list — implemented with the API gateway in PR [#176], in review) | N5 cloud deployment / CI-CD [#48] (pairs with Part 4) | Part 4 |
 | Alastair Tan Choon Wei | **Supplier NFRs**: caching [#36], capacity [#37]; co-owner of the order↔supplier reference decision (Part 1 §2 — his service is the referenced one) | **(open — see Part 5)** | Part 1 §2; Part 5 |
 
 > ✍️ Flags for the team:
@@ -86,7 +94,7 @@ Standing allocation ([README] table) crossed with the live issue list (checked 2
 
 # Architecture (D3 slice)
 
-The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the async paths. One domain and one database per service; services interact only via published APIs (database-per-service, no gateway — browser calls each service directly).
+The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the async paths. One domain and one database per service; services interact only via published APIs (database-per-service). The "no gateway — browser calls each service directly" state this page described is superseded by PR [#176] (in review): an OpenResty API gateway becomes the only published API entry, verifying JWTs and rejecting denylisted (logged-out) tokens on every route ([#151]; decisions G1–G10 in `docs/gateway.md`). The diagram below keeps the service-to-service view — post-merge, every WEB edge runs through the gateway.
 
 ```mermaid
 flowchart LR
@@ -559,7 +567,7 @@ Configuration enters containers as **environment variables** declared in `compos
 
 Inside the stack, services address each other by **compose DNS service name** (`http://credit-service:8080`) on the default network — no service registry needed at this scale. External vs internal: the browser-facing surfaces are published to the host; every published port binds **127.0.0.1 only** (the AGENTS.md port table: web 5173, user 8087, supplier 8086, notification 8085, RabbitMQ mgmt 15672, Mailpit 8025; order/credit claim the next free ports), so nothing is reachable from outside the machine.
 
-> ✍️ Current dev convenience: DB ports are also loopback-published, and the SPA calls each service on its host-published port (no gateway — decided). Full isolation (internal-only network for DBs/broker, only web+APIs exposed) is a compose-profile change; Credit's internal operations API (§P2.4) is the first consumer of that split. Owed before any non-local deployment (N5).
+> ✍️ Current dev convenience: DB ports are loopback-published. The earlier "no gateway — decided" posture was revisited with [#151]: PR [#176] (in review) unpublishes the four backend host ports and routes every browser call through the API gateway on `${GATEWAY_PORT:-8090}` (`docs/gateway.md`), so only web + gateway remain exposed. Full isolation of DBs/broker onto an internal-only network is still a compose-profile change; Credit's internal operations API (§P2.4) is the first consumer of that split. Owed before any non-local deployment (N5).
 
 ## §6 Startup order and resilience
 
@@ -625,8 +633,8 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 
 1. **Decisions owed (team), each with its table above:** Order DB engine (§P1.1) · snapshot vs reference (§P1.2) · single-winner mechanism (§P1.6) · account closure (§P2.5) · migration standardization (§P4.4) · Alastair's N2H (§P5.1).
 2. **Hygiene:** assign the Order/Credit issues on GitHub · internal-vs-external network split before N5's cloud deploy (§P4.5).
-3. **Carried from D2:** logout denylist [#90]/[#151] · recovery/reset [#94] · notification REST [#66] + web STOMP client [#67] (both are D3-adjacent: the ≤5 s NFR demo needs #67).
-4. **Prepared answers if probed:** why no gateway (decided; browser→service direct) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · NFR1.2 email-hashing inconsistency (D2 carry-over).
+3. **Carried from D2:** logout denylist [#90]/[#151] — now in review as PR [#176] (API gateway + Redis denylist) · recovery/reset [#94] · notification REST [#66] + web STOMP client [#67] (both are D3-adjacent: the ≤5 s NFR demo needs #67).
+4. **Prepared answers if probed:** why a gateway now (revisited with [#151]: stateless JWTs made logout unenforceable without per-service denylist checks; the gateway rejects revoked tokens platform-wide — decisions G1–G10, `docs/gateway.md`, PR [#176]) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · NFR1.2 email-hashing inconsistency (D2 carry-over).
 
 *Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs. Credit content realigned with [credit-service.md] on 2026-10-10 (Ryan), and on 2026-10-11 for [#169], whose design-doc changes are on the `feat/credit-operations` branch until it merges; the [D3-Demo-Script] steps for provisioning and the 422 on insufficient balance still describe the earlier synchronous design.*
 
@@ -677,6 +685,7 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 [#138]: https://github.com/AY2627S1-CS3219-P23/foc/issues/138
 [#147]: https://github.com/AY2627S1-CS3219-P23/foc/issues/147
 [#151]: https://github.com/AY2627S1-CS3219-P23/foc/issues/151
+[#176]: https://github.com/AY2627S1-CS3219-P23/foc/pull/176
 [#154]: https://github.com/AY2627S1-CS3219-P23/foc/issues/154
 [#155]: https://github.com/AY2627S1-CS3219-P23/foc/pull/155
 [#163]: https://github.com/AY2627S1-CS3219-P23/foc/pull/163
