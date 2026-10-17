@@ -13,7 +13,7 @@ Design and solution docs for **Favours on Campus** (CS3219 AY26/27 S1, group P23
 
 - [architecture.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md) — high-level service architecture (+ [architecture.mmd](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.mmd))
 - [supplier-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/supplier-service.md) — Supplier Service decision record (D1–D8)
-- [notification-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md) — Notification Service decision record (D1–D22)
+- [notification-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md) — Notification Service decision record (D1–D31: broker + push, REST API, ingest-time display-name enrichment)
 - [credit-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/credit-service.md) — Credit Service design
 - [AGENTS.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/AGENTS.md) — tech stack, conventions, port table, AI Usage Policy
 
