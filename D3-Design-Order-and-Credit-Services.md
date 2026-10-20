@@ -50,6 +50,15 @@
   cited PR decided them; the decisions are the team's, transcribed from
   the in-repo docs and PR records. The tool made no design decisions.
   Reviewed by: Leong Wei Zhi (at wiki publish).
+  2026-10-20, Claude Code (Opus 5.5), Ryan Ang: on top of that refresh,
+  the Credit details it did not carry, from docs/credit-service.md as
+  merged through PR #224: Flyway V2/V3 and outbox_event.next_attempt_at
+  (Part 2 §1), every get-or-create path (§2), the resent reply and the
+  expiry/redistribution steps (§3), the admin route samples (§4), the
+  outbox publisher, retry-copy and retention failure rules (§5), and
+  the shared-messaging open item. Transcribed; the decisions are the
+  team's and the tool made none.
+  Reviewed by: Ryan Ang (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
@@ -310,7 +319,7 @@ Complete and running end to end: scaffold [#166], exchange topology [#168], oper
 
 **(chosen: PostgreSQL + Spring Data JPA — [credit-service.md] D1, with `@Transactional` for F5/NFR2.1.)** SQL over NoSQL because the core operations are multi-row invariant-preserving transactions: a transfer touches two accounts, a held-credits record, credit lots and two history rows **in one commit**. The closed-economy invariant (`Σ available + reserved + pool = credits ever created`) is checked over exactly these rows.
 
-Data model ([credit-service.md] "Database", transcribed; it is the Flyway V1 schema merged in [#166], amended for [#169] so a slice references its lot and a drained lot is kept). User and request IDs are opaque strings, since they belong to other services:
+Data model ([credit-service.md] "Database", transcribed; it is the Flyway V1 schema merged in [#166], amended for [#169] so a slice references its lot and a drained lot is kept; V2 adds `outbox_event.next_attempt_at` ([#188]) and V3 a partial index on `outbox_event.sent_at` for the retention purge ([#224])). User and request IDs are opaque strings, since they belong to other services:
 
 ```mermaid
 erDiagram
@@ -374,6 +383,7 @@ erDiagram
         text payload
         timestamptz created_at
         timestamptz sent_at "null = not yet published"
+        timestamptz next_attempt_at "null = due at once"
     }
 ```
 
@@ -383,7 +393,7 @@ Beyond the account, the held-credits record, the lots and the history, the schem
 
 ## §2 Initial credit allocation — `F1.1 · User F1`
 
-**(chosen: get-or-create inside the Credit Service, idempotent by the unique user ID — [credit-service.md] D6, [#163].)** The User Service makes **no call** at sign-up. The account is created with `available = 5, reserved = 0`, as one non-expiring lot, the first time a trusted user ID is seen (the amount is configuration, `CREDIT_SIGN_UP_CREDITS`, default 5, and applies to accounts created after it is set): a balance or history read (the JWT's user), or the first request event that names the user. The `user_id` primary key makes this happen once per user — a repeat finds the existing row and allocates nothing.
+**(chosen: get-or-create inside the Credit Service, idempotent by the unique user ID — [credit-service.md] D6, [#163].)** The User Service makes **no call** at sign-up. The account is created with `available = 5, reserved = 0`, as one non-expiring lot, the first time a trusted user ID is seen (the amount is configuration, `CREDIT_SIGN_UP_CREDITS`, default 5, and applies to accounts created after it is set): a read of any of the three `/credits/me` routes (the JWT's user), or the first request event that names the user — reserve and release create the requester's account, transfer the courier's. The `user_id` primary key makes this happen once per user — a repeat finds the existing row and allocates nothing.
 
 **(chosen: 5 — [credit-service.md] D6, as D1 F1.1 committed.)** The amounts that were compared:
 
@@ -411,6 +421,7 @@ As decided, "first credit read" is wider than the column says: the first request
 - **Reserve** (`request.submitted`): with enough available balance (F2.1.2/F2.1.3 — checked in-transaction, under the account's row lock), the amount moves available→reserved, a `HELD` record is written with one slice per lot it drew from, soonest expiry first and the non-expiring sign-up lot last (D4), and `credit.reserved` is published. Otherwise a `REJECTED` record is written and `credit.reservation-rejected` is published, and Order ends the request as `REJECTED` (Order F1.1.4). The answer is no longer immediate — the request waits as `PENDING` ([credit-service.md] "Requirements to revise").
 - **Release** (`request.cancelled`, `request.expired`): `HELD → RELEASED`; each slice returns to the lot it was taken from, so no lot is created and the credits keep their expiry and place in the spend order. A repeat changes nothing. With no record yet, an amount-0 `RELEASED` record is written so a late `request.submitted` is ignored.
 - **Transfer** (`request.completed`): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4; the lifetime is configuration, `CREDIT_EARNED_CREDIT_LIFETIME_MONTHS`), two history rows. A repeat changes nothing (NFR2.2.1); a crash mid-transfer rolls back whole and the unacknowledged event is redelivered (F5.1.1).
+- **A redelivered `request.submitted`** on a `HELD` or `REJECTED` record sends its reply again, rebuilt from the event with the decision the record holds; a refusal stays a refusal even if the balance has since grown ([#165], [#212]).
 
 What each event does in every record status is the table in [credit-service.md] "How each event is handled"; how lots are spent, returned and expired, with a worked example, is the section of that name; the failure matrix is its "Failure and retry behaviour". All of it is live: the operations ([#175]), the reply outbox and its publisher ([#188], D10 — publisher confirms + mandatory flag, 1 s poll, unroutable replies parked 30 s), the listener ([#190], D11 — 2 s × 5 retry then DLQ; a conflicting event dead-letters, a too-early `request.completed` retries) and the daily expiry/redistribution scheduler ([#193], D12 — 00:00 Asia/Singapore and at startup; a missed month is completed by the next run). Sent outbox rows are purged after 30 days ([#224], D13); the reservations, lots and history are the ledger and are never purged.
 
@@ -429,6 +440,13 @@ sequenceDiagram
     C-->>B: ack after commit (balances visible ≤5 s, NFR1.1)
     Note over B,C: same event redelivered → record already TRANSFERRED, no second payment
 ```
+
+**Expiry and redistribution** (`F6.1–F6.1.2` — [credit-service.md] D4, D12; [#193] for [#173]). One `@Scheduled` routine, daily at 00:00 Asia/Singapore and once at startup:
+
+1. **Expiry sweep**, one transaction per account: what remains in each lot past its `expires_at` moves to the common pool, with an `EXPIRY` history row. Held credits are untouched; if released later they return to their lot and the next sweep moves them.
+2. **Redistribution**, if the current Singapore month has no `redistribution_run` row: each account gets `floor(pool / accounts)`, and the remainder goes 1 credit each to randomly chosen accounts, in one transaction. Each share is a new lot whose expiry starts the day it is received. A month is recorded even when the pool is empty; the unique `period` key lets only one run per month commit.
+
+The sweep runs first so what expired is in the pool before it is shared out: the month's redistribution happens at 00:00 on the 1st, straight after that night's sweep. A month missed (service down) or whose run failed is completed by the next run, at startup or the next day; one account's failed expiry rolls back only that account. On the web, the credits page lists upcoming expiries and highlights the next 7 days ([#196], [#210]).
 
 ## §4 Interfaces and who may call them — `F4 · User F8.1`
 
@@ -457,12 +475,26 @@ GET /credits/me/history?page=&size=&minAmount=&maxAmount=&from=&to=
 
 GET /credits/me/expiries
 { "items": [ { "amount": 3, "expiresAt": "2027-01-12T07:41:09Z" } ] }
+
+GET /credits/admin/pool
+{
+  "poolBalance": 37, "accounts": 10, "share": 3, "remainder": 7,
+  "lastRun": { "period": "2026-10", "distributed": 12, "remainder": 2, "ranAt": "2026-09-30T16:00:00Z" },
+  "nextRunAt": "2026-10-31T16:00:00Z"
+}
+
+GET /credits/admin/redistributions?page=&size=
+{
+  "content": [ { "period": "2026-10", "distributed": 12, "remainder": 2, "ranAt": "2026-09-30T16:00:00Z" } ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1
+}
 ```
 
 - The page is supplier-service's `PageResponse` shape; `page` from 0, `size` default 20, 1 to 100 — hand-validated, not Spring `Pageable`, so out-of-range values 400 instead of being silently clamped. A page past the last one is 200 with empty `content`.
 - History order is fixed: `occurredAt` descending, then `id` descending. No sort parameter. Filters are optional and combine: `minAmount`/`maxAmount` inclusive, `from` inclusive, `to` exclusive — full ISO-8601 instants with an offset (`2026-10-10T08:00:00Z`); a date alone is a 400. The web page sends UTC.
 - `amount` is always positive; gain or loss follows from `type`. `requestRef` is null for rows not about a request.
 - Expiries list every lot still holding credits, `expiresAt` ascending; the never-expiring sign-up lot, drained lots and held (reserved) credits are left out. An already-past `expiresAt` means the lot waits for that night's expiry run.
+- Admin pool: `accounts` counts every credit account, which can be fewer than the registered users; `share` / `remainder` preview a redistribution now (both 0 with no accounts; the run itself counts again under its locks); `lastRun` is null before the first; `nextRunAt` follows the D12 schedule. In the redistributions page, newest `period` first, `distributed` counts every credit taken from the pool, the remainder included.
 - 400 problem+json for an invalid filter/page/size; 401 for a missing or invalid token; 403 only on the admin routes; never 404: an account always exists, and no history is an empty page.
 
 ## §5 Cross-service failure & incomplete operations — `NFR2 · Order F1.1.4`
@@ -482,6 +514,12 @@ The two mentor scenarios, and what detects/repairs each:
 | Event lost after DB commit possible? | no (outbox row commits with the state flip; relay retries) | yes, in the crash window — the reconciler re-emits | yes, until noticed |
 | Duplicate events produced | yes (at-least-once) — safe: every consumer dedupes (`eventId` inbox in notification, reservation status in credit, state check in order) | yes — same safety | n/a |
 | New infrastructure | outbox table + poller per producer | sweep job comparing states | none |
+
+**Credit's failure rules, as built** ([credit-service.md] D10, D11, D13 and "Failure and retry behaviour"):
+
+- **Reply publisher** (D10). Every 1 s (fixed delay, so polls never overlap), at most 100 due replies, each marked sent only once the broker confirms it without returning it. A reply returned as unroutable (no queue bound to `credit-events`, e.g. Order not started) is not due again for 30 s, so it cannot hold back the replies behind it. Any other failure — broker unreachable, connection lost, a nack, no confirm within 5 s — stops the poll; the unsent replies wait for the next one. No cap on attempts.
+- **Event retries** (D11). Credit's queues are `credit-service.request-events`, its `.retry` and `.dlq`, with the four consumed routing keys bound one by one; retry delay 2 s, 5 attempts (`CREDIT_RETRY_TTL_MS`, `CREDIT_RETRY_MAX_ATTEMPTS`; below 5 s so one retry still meets NFR1.1). An event that conflicts with the recorded state is dead-lettered at once. If the broker returns the retry copy as unroutable, the original is dead-lettered; if it nacks the copy or does not confirm it within 5 s, the original is requeued after a 5 s pause without using up an attempt. Credit declares both exchanges, so it starts without the Order Service.
+- **Outbox retention** (D13, [#218]). Daily at 03:00 Asia/Singapore, sent replies older than 30 days are deleted (`CREDIT_OUTBOX_RETENTION_DAYS`, at least 1; `CREDIT_OUTBOX_PURGE_CRON`). An unsent reply is never deleted, since Order is still waiting for it.
 
 **(open)** — account closure → credit cleanup:
 
@@ -548,7 +586,7 @@ Produced when the matching transition commits in Order (§P1.3 table — the out
 
 ## §6 Observability and the demo — `Notif F2.3`
 
-In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts for all three consumers' queue sets), and the DLQs themselves as durable records of exhausted retries (F2.3). The Credit Service logs one line per reserve, transfer and release with the request, the users, the amount and the outcome, and one per account it creates ([#169]); the outbox publishers log unroutable/unconfirmed replies with their event IDs. Demo (scripted in [D3-Demo-Script]): drive a real request through the lifecycle and watch the ≤5 s STOMP pushes; publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
+In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts for all three consumers' queue sets), and the DLQs themselves as durable records of exhausted retries (F2.3). The Credit Service logs one line per reserve, transfer and release with the request, the users, the amount and the outcome, and one per account it creates ([#169]); the outbox publishers log unroutable/unconfirmed replies with their event IDs, and a failed redistribution is logged at ERROR on each day it repeats. Demo (scripted in [D3-Demo-Script]): drive a real request through the lifecycle and watch the ≤5 s STOMP pushes; publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
 
 ---
 
@@ -658,7 +696,7 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 
 # Open items
 
-1. **Decisions owed (team):** account closure → credit cleanup (§P2.5, table above) · migration standardization (§P4.4) · N8.5 bookmark cleanup on account purge (§P5.1). *(Resolved since the 2026-10-09 draft: Order DB engine — Postgres 17; snapshot vs reference — ID + name snapshot; single-winner mechanism — `@Version`; drop-event type — `request.dropped`; Alastair's N2H — N8.)*
+1. **Decisions owed (team):** account closure → credit cleanup (§P2.5, table above) · migration standardization (§P4.4) · N8.5 bookmark cleanup on account purge (§P5.1) · shared messaging code — whether the broker-message converter and the outbox publisher are copied or shared across services ([credit-service.md] open item). *(Resolved since the 2026-10-09 draft: Order DB engine — Postgres 17; snapshot vs reference — ID + name snapshot; single-winner mechanism — `@Version`; drop-event type — `request.dropped`; Alastair's N2H — N8.)*
 2. **Implementation owed:** Order → Supplier pickup validation F1.1.1 + 1 km rule F8.1 (§P1.2 — the one unbuilt mandatory integration) · web order integration PR [#217] · supplier NFR issues [#36]/[#37] · internal-vs-external network split before N5's cloud deploy (§P4.5).
 3. **D1-document rewording owed:** the saga states (PENDING/REJECTED/ARRIVED) and the asynchronous insufficient-balance answer (§P1.3 flag).
 4. **Prepared answers if probed:** why a gateway (stateless JWTs made logout unenforceable without per-service denylist checks; the gateway rejects revoked tokens platform-wide — G1–G12, [gateway.md], PRs [#176]/[#183]) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · why a courier drop is not a cancel (§P1.3 — the reward must stay held) · why 404 masks ownership on order steps but self-accept is 409 (§P1.5) · NFR1.2 email-hashing inconsistency (D2 carry-over).
@@ -746,6 +784,11 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 [#217]: https://github.com/AY2627S1-CS3219-P23/foc/pull/217
 [#222]: https://github.com/AY2627S1-CS3219-P23/foc/pull/222
 [#224]: https://github.com/AY2627S1-CS3219-P23/foc/pull/224
+[#165]: https://github.com/AY2627S1-CS3219-P23/foc/issues/165
+[#173]: https://github.com/AY2627S1-CS3219-P23/foc/issues/173
+[#196]: https://github.com/AY2627S1-CS3219-P23/foc/issues/196
+[#212]: https://github.com/AY2627S1-CS3219-P23/foc/pull/212
+[#218]: https://github.com/AY2627S1-CS3219-P23/foc/issues/218
 [#225]: https://github.com/AY2627S1-CS3219-P23/foc/issues/225
 [#226]: https://github.com/AY2627S1-CS3219-P23/foc/issues/226
 [#227]: https://github.com/AY2627S1-CS3219-P23/foc/issues/227
