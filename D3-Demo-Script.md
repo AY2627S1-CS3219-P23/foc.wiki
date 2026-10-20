@@ -12,18 +12,23 @@
   saga wait), drop/expiries/notification steps added. Transcription of
   the implemented contracts; no design decisions by the tool.
   Reviewed by: Leong Wei Zhi (at wiki publish).
+  2026-10-20, Claude Code (Fable 5), Leong Wei Zhi: editorial pass for
+  readability on the surrounding prose (intro, prereqs, afterwards,
+  notes). Commands, bodies and status codes untouched; the tool made
+  no design decisions.
+  Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
 # D3 Demo Script — curl walkthrough
 
-Proves Order + Credit (and the async pipeline) work **without the UI** and that identity-and-relationship rules are backend-enforced. Same conventions as the [D2 script](D2-Demo-Script): run top to bottom, every call prints its HTTP status, stop the web container first. Since the gateway cutover ([#176]) everything goes through `localhost:${GATEWAY_PORT:-8090}` — the backends have no host ports, which is itself a demo point (step 0).
+This script proves that Order and Credit (and the async pipeline behind them) work **without the UI**, and that identity and relationship rules are enforced in the backend rather than the frontend. It follows the same conventions as the [D2 script](D2-Demo-Script): run it top to bottom, every call prints its HTTP status, and the web container is stopped first so nothing can be credited to the UI. Since the gateway cutover ([#176]), every call goes through `localhost:${GATEWAY_PORT:-8090}`. The backends have no host ports at all — step 0 demonstrates that directly.
 
 ```bash
 docker compose up -d --build   # full stack from clean (P4)
 docker compose stop web        # backends keep running
 ```
 
-Prereqs: `.env` set; two verified accounts (seeded via `USER_SEED_DEMO`, or sign up with the Mailpit OTP trick from the D2 script). `order-service/order-e2e.ps1` automates steps 3–11 as 11 PASS/FAIL checks if a scripted run is preferred.
+Before starting: make sure `.env` is set and you have two verified accounts (seed them with `USER_SEED_DEMO`, or sign up using the Mailpit OTP trick from the D2 script). If you prefer a scripted run, `order-service/order-e2e.ps1` automates steps 3–11 as 11 PASS/FAIL checks.
 
 ```bash
 #!/usr/bin/env bash
@@ -119,12 +124,12 @@ j -H "Authorization: Bearer $ADM_T" "$CREDITS/credits/admin/pool"     # pool, sh
 j -H "Authorization: Bearer $REQ_T" "$CREDITS/credits/admin/pool"     # 403
 ```
 
-Afterwards: `docker compose start web`, repeat the flow in the UI at desktop and mobile widths (order pages integrate in PR [#217]); `docker compose stop order-db` mid-demo shows healthcheck + recovery, and `docker compose stop credit-service` before a create shows the PENDING → 30 s sweep-cancel path (P4/P2 failure handling).
+After the curl walkthrough, run `docker compose start web` and repeat the flow in the UI at desktop and mobile widths (the order pages integrate in PR [#217]). Two optional failure demos: `docker compose stop order-db` mid-demo shows the healthcheck catching it and the service recovering, and `docker compose stop credit-service` before a create shows a request stuck in PENDING until the 30-second sweep cancels it (the P4/P2 failure-handling story).
 
 Notes
 
-- Bodies and status codes are the merged contracts ([order-service README], [credit-service.md] "Read API contract", [notification-service.md] D24–D28); IDs in the steps assume a clean stack — read them from the `/mine` lists otherwise.
-- RabbitMQ fixture payloads: copy from `foc-contracts/src/main/resources/contracts/*.example.json` (change `eventId` per publish — same `eventId` is exactly what dedupes).
+- The request bodies and status codes above are the merged contracts ([order-service README], [credit-service.md] "Read API contract", [notification-service.md] D24–D28). The IDs in the steps assume a clean stack; on a used stack, read the real IDs from the `/mine` lists first.
+- For the RabbitMQ fixture steps, copy payloads from `foc-contracts/src/main/resources/contracts/*.example.json`. Change the `eventId` on each publish — a repeated `eventId` is exactly what gets deduped, so reuse one only when you want to demonstrate dedupe.
 - Keep the D2 script's Mailpit trick for any OTP step.
 
 [#176]: https://github.com/AY2627S1-CS3219-P23/foc/pull/176
