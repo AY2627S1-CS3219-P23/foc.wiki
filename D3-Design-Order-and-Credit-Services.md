@@ -65,6 +65,13 @@
   diagram and link kept; no technical content added or removed, and
   the tool made no design decisions.
   Reviewed by: Leong Wei Zhi (at wiki publish).
+  2026-10-21, Claude Code (Opus 5.5), Ryan Ang: Ryan's N2H changed from
+  N2 request history to N3 dispute resolution with failed-order
+  management — status flowchart, allocation row, Part 5 §1 table and
+  callout, Part 5 §2 sketch and the new §2.1. The design and its
+  rationale were supplied by the author; the tool formatted them into
+  this page's structure and made no design decisions.
+  Reviewed by: Ryan Ang (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
@@ -86,7 +93,7 @@ flowchart LR
     subgraph P["In flight / remaining"]
         WI["web ↔ order integration PR #217<br/>(order pages run on a mock until it merges)"]
         SUPV["Order → Supplier: pickup validation F1.1.1 ·<br/>1 km rule F8.1 — not yet wired"]
-        N2H["N2H implementations N1 N2 N4 N5 N8"]
+        N2H["N2H implementations N1 N3 N4 N5 N8"]
     end
     classDef ok fill:#1a7f37,color:#ffffff
     classDef plan fill:#9a6700,color:#ffffff
@@ -105,7 +112,7 @@ The standing allocation from the [README] table, crossed with what has actually 
 | Member | Core service (D3 work, merged) | Remaining before the session | N2H | Writeup/demo sections owned |
 | --- | --- | --- | --- | --- |
 | Aung Ko Khant | **Order Service built**: scaffold [#187], lifecycle + auth [#202], events + timers [#208], read endpoints [#213], `request.dropped` [#214] | supplier validation F1.1.1 + 1 km rule F8.1 (no Order→Supplier call exists yet); web integration PR [#217] | N4 centralized logging [#47] | Part 1; Part 3 §1/§3 (producer side) |
-| Ryan Ang Jun Wen | **Credit Service complete**: scaffold [#166], topology [#168], operations [#175], reply outbox [#188], REST API [#189], listener [#190], expiry + redistribution [#193], web balance/history/admin pool [#195], upcoming expiries [#210], outbox retention [#224] | account-closure decision (§P2.5) | N2 request history [#45] (labeled `service: order` — coordinate with Aung) | Part 2 |
+| Ryan Ang Jun Wen | **Credit Service complete**: scaffold [#166], topology [#168], operations [#175], reply outbox [#188], REST API [#189], listener [#190], expiry + redistribution [#193], web balance/history/admin pool [#195], upcoming expiries [#210], outbox retention [#224] | account-closure decision (§P2.5) | **N3 dispute resolution + failed-order management** [#46] (labeled `service: order` + `service: credit` — the Order half coordinates with Aung; design in §P5.2.1) | Part 2 |
 | Leong Wei Zhi | **Notification complete**: web STOMP client [#185], REST API + name design [#205]/[#222], Notification Center [#199], dedupe purge [#201], chime [#215] | — | N1 ratings [#44] (labeled `service: user` — coordinate with Kwey) | Part 3 §2/§4–§6; [notification page](D3-Design-Notification-Service); [demo script](D3-Demo-Script); page upkeep |
 | Kwey Xiu Xi | **User Service done for D3**: gateway + logout denylist [#176], recovery/reset [#179]/[#180], session revoke on demote/remove [#183], CI pipeline [#194], Docker-less test skip [#197] | — | N5 cloud deployment / CI-CD [#48] (pairs with Part 4; the CI half landed in [#194]) | Part 4 |
 | Alastair Tan Choon Wei | **Supplier NFRs**: caching [#36], capacity [#37] — still open | the two NFR issues | **N8 supplier bookmarks** (decided — issues [#225]–[#227], design in [supplier-service.md] D8–D13 via PR [#228]) | Part 1 §2; Part 5 |
@@ -656,20 +663,105 @@ The CI half landed in PR [#194] (part of N5, [#48], Kwey). `.github/workflows/ci
 | N2H | Problem it addresses | Value to FoC | Owner |
 | --- | --- | --- | --- |
 | **N1 Ratings** [#44] | trust between strangers exchanging favours | reputation signal on public profiles; report path for bad actors | Leong |
-| **N2 Request history** [#45] | past requests invisible once terminal | history as requester & courier, filterable by status/date | Ryan |
+| **N3 Dispute resolution + failed-order management** [#46] | an order stuck after collection (never delivered, or delivered but not marked) has no exit but an automatic payout; cross-service failures (order finished, credits still held) are visible only in logs and the DLQ | requester disputes while the reward is still held, admins settle it (pay courier / refund / split); admin views of failed orders and of stuck reservations, with a "retry settlement" action | Ryan |
 | **N4 Centralized logging** [#47] | per-container logs are siloed | one queryable record (3-month window) for admins/debugging | Aung |
 | **N5 Cloud deployment & CI/CD** [#48] | manual local-only deploy | automated build/test/deploy; cloud target; K8s stretch — **CI half merged** ([#194], §P4.7) | Kwey |
 | **N8 Supplier bookmarks** [#225]–[#227] | favourite stalls buried in the full supplier list | bookmark/un-bookmark saved to the account (max 5, enforced front & back with a 409); bookmarked suppliers flagged and listed first when no search/filter applies | Alastair |
 
 > ✍️ The fifth-feature decision this page used to carry as open was made on 2026-10-19: Alastair picked **N8 supplier bookmarks** over N3 disputes, N6 chat and N7 admin dashboard. Requirements N8.1–N8.5 and decisions D8–D13 live in [supplier-service.md] (design PR [#228]). One sub-item stays open: how bookmarks are cleaned up when an account is purged (N8.5 — [architecture.md] open decisions).
+>
+> ✍️ 2026-10-21: Ryan's N2H changed from **N2 request history** [#45] to **N3 dispute resolution** [#46], extended with failed-order management. N2 is no longer on the selected list.
 
 ## §2 Design & integration sketches
 
 - **N1 Ratings** — a new `ratings` table keyed by (requestId, raterId). Writes are allowed only for the request's two parties after COMPLETED (the relationship check reuses §P1.5's pattern). The public profile (User F8.1.1) aggregates the star average; the report form writes a flagged row for admin review.
-- **N2 Request history** — no new service: §P1.4's `GET /requests/mine?state=&from=&to=` over the existing table (terminal states included), plus Credit's history API (F4.1.2) for the money view. The web gets the order-history screen from the D1 wireframes.
+- **N3 Dispute resolution + failed-order management** — no new service: two new order states (DISPUTED, RESOLVED), two new events, a split-settlement operation in Credit, and admin views over data both services already hold. Full design in §2.1 below.
 - **N4 Centralized logging** — containers already log to stdout; aggregate via a log shipper container into one store with a 3-month retention purge (the same `@Scheduled` purge pattern as notification retention D9), plus an admin-only query endpoint (N4.4).
 - **N5 Cloud/CI-CD** — the GitHub Actions per-service matrix (build, test incl. Testcontainers, image build) is merged ([#194]). Remaining: push images, a compose-based cloud target, K8s (N5.4) as a stretch. Feeds Part 4 §7.
 - **N8 Supplier bookmarks** — lives inside supplier-service (its data, its listing to re-order): a `bookmarks` table keyed by (userId, supplierId), a 5-per-user cap enforced in the backend (409) and the frontend, a bookmark removed when its supplier is deleted, and bookmarked suppliers flagged in the list response — ordered first only when no search or filter applies ([supplier-service.md] D8–D13).
+
+### §2.1 N3 — Dispute resolution and failed-order management (Ryan)
+
+#### Disputes
+
+**Design decisions**
+
+- **Disputes only while the reward is still held.** A dispute can only be raised before the courier is paid, so the reward is still HELD in the Credit Service and nothing has to be taken back from the courier. Disputing after payment would need clawbacks from a courier who may already have spent the credits, so it is not allowed.
+- **No automatic refund for collected-but-not-delivered orders.** COLLECTED orders could expire and refund the requester automatically, like CREATED and ACCEPTED orders. They deliberately don't, because once an item has been collected the system can't tell whether the courier delivered but forgot to tap "arrived", paid the supplier out of their own pocket, or really disappeared with the item. A person needs to decide, so these orders go to a dispute instead.
+
+**When an order can become DISPUTED**
+
+```mermaid
+stateDiagram-v2
+    ARRIVED --> DISPUTED: requester disputes (before the 1 h auto-complete)
+    COLLECTED --> DISPUTED: requester disputes (deadline passed)
+    COLLECTED --> DISPUTED: sweep, still COLLECTED a grace period after the deadline ("not delivered")
+    DISPUTED --> RESOLVED: admin only
+```
+
+| From | Who | Condition |
+| --- | --- | --- |
+| ARRIVED | requester | before the 1-hour auto-complete |
+| COLLECTED | requester | the deadline has passed (before it, the courier may legitimately still be on the way) |
+| COLLECTED | expiry sweep (automatic) | still COLLECTED a grace period (e.g. 1 hour) after the deadline; reason "not delivered". The order reaches the admin queue even if the requester never opens the app |
+| DISPUTED → RESOLVED | admin | not an admin who is the order's requester or courier |
+
+**Order Service changes**
+
+- New states DISPUTED and RESOLVED, with the transitions above.
+- The dispute action checks the caller is the requester and, for a COLLECTED order, that the deadline has passed — the same kind of check `accept()` already does with the deadline.
+- The existing expiry sweep is extended to escalate overdue COLLECTED orders.
+- Auto-complete skips DISPUTED orders, so the courier is not paid while a dispute is open.
+- The existing state machine and `@Version` check reject racing transitions (e.g. a dispute and an auto-complete at the same moment): only one wins.
+- Events, written to the outbox in the same transaction as the state change:
+
+| Event | Payload | Consumer |
+| --- | --- | --- |
+| `request.disputed` | the request, the reason | Notification Service: tells the courier and admins |
+| `request.dispute-resolved` | `{ requestId, courierAmount, requesterAmount }` | Credit Service: how to settle |
+
+**Credit Service changes**
+
+- A new **split settlement** operation for `request.dispute-resolved`:
+  - the reservation must be HELD, and `courierAmount + requesterAmount` must equal the reward;
+  - `courierAmount` goes to the courier like a transfer, as a new lot; `requesterAmount` goes back to the requester's original lots like a release, through the reservation slices;
+  - the reservation status becomes RESOLVED, and history rows are written for both sides.
+- The same reliability as the existing events: one transaction, row locks, ack after commit, a status check so a repeated event does nothing, plus retry and dead-letter.
+- No difference between disputes raised from ARRIVED and from COLLECTED: in both cases the credits are still HELD.
+
+**Typical resolutions**
+
+| Situation | Resolution |
+| --- | --- |
+| Courier never delivered | full refund to the requester |
+| Delivered but not marked | pay the courier in full |
+| Unclear or partly delivered | split |
+
+**Web**
+
+- A "Report a problem" button on an arrived order, and on a collected order once it is past its deadline (the `DisputeModal` already exists).
+- An admin dispute queue: order details, the reason (including the auto-escalated "not delivered"), and the resolve options (pay courier / refund requester / split).
+
+#### Failed-order management
+
+- **Failed orders (view only):** an admin list of REJECTED, timed-out and EXPIRED orders, with reason and time, filterable by date and user. Built on Order Service's existing admin list endpoint (`GET /users/{id}/requests`), plus an all-users version.
+- **Stuck orders (view and act):**
+  - Credit Service: `GET /credits/admin/reservations?status=HELD&olderThan=...` lists reservations held for a long time.
+  - The dashboard checks each against Order. If the order is already COMPLETED, CANCELLED or EXPIRED but the credits are still HELD, it is shown as stuck.
+  - A "Retry settlement" button: Order publishes the order's final event again (`request.completed` / `request.cancelled` / `request.expired`). This is safe because Credit's handlers are idempotent: if the credits were in fact already settled, the repeat does nothing.
+  - This closes today's gap, where incomplete cross-service operations are only visible in logs and the dead-letter queue.
+
+#### How the parts fit together
+
+Every way an order can get stuck now has an exit:
+
+| Stuck where | Exit |
+| --- | --- |
+| in the order flow (never delivered, disputed delivery) | disputes |
+| between services (order finished, credits still held) | retry settlement |
+| anything else that needs a manual correction | admin adjustment |
+
+All three reuse what the core services already do: the outbox, at-least-once delivery, idempotent handlers, row locks, and closed-economy conservation.
 
 ## §3 Responsibility & completion plan
 
