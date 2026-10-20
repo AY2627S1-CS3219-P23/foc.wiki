@@ -4,8 +4,9 @@ Design and solution docs for **Favours on Campus** (CS3219 AY26/27 S1, group P23
 
 ## Wiki pages
 
-- **[D3 Design — Order & Credit Services](D3-Design-Order-and-Credit-Services)** — the D3 progress-check writeup (all five parts: Order, Credit, async workflow, containerization, N2H plan + task allocation); open team decisions carried as comparison tables.
-- **[D3 Demo Script](D3-Demo-Script)** — skeleton curl walkthrough for the Week 10 session; fill in as Order/Credit endpoints land.
+- **[D3 Design — Order & Credit Services](D3-Design-Order-and-Credit-Services)** — the D3 progress-check writeup (all five parts: Order, Credit, async workflow, containerization, N2H plan + task allocation); refreshed 2026-10-20 against the merged implementations.
+- **[D3 Design — Notification Service](D3-Design-Notification-Service)** — the fifth service in the same Parts-1/2 structure (DB & schema, pipeline, API, authz, concurrency, failure handling); not a named D3 part, documented to the same bar. Transcribes [notification-service.md](https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md) D1–D32.
+- **[D3 Demo Script](D3-Demo-Script)** — runnable curl walkthrough for the Week 10 session against the merged endpoints, all through the gateway; UI stopped where it proves backend enforcement.
 - **[D2 Design — User & Supplier Services](D2-Design-User-and-Supplier-Services)** — answers to the eleven D2 questions as built: roles, schemas, auth/JWT, supplier API. Migrated from Lark 2026-09-29; the Lark original is frozen.
 - **[D2 Demo Script](D2-Demo-Script)** — runnable curl walkthrough: login for a JWT, then every endpoint with accepted/rejected calls per role, UI stopped.
 

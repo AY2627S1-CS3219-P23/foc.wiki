@@ -38,35 +38,45 @@
   were made by Leong Wei Zhi via options Q&A and are recorded in
   docs/gateway.md; the tool transcribed status only.
   Reviewed by: Leong Wei Zhi (at wiki publish).
+  2026-10-20, Claude Code (Fable 5), Leong Wei Zhi: page-wide refresh
+  against the merged record — Order Service built (PRs #187/#202/#208/
+  #213/#214: lifecycle incl. ARRIVED and DROP, saga, outbox, reads,
+  auth), Credit Service complete (#188–#190, #193, #195, #210, #224:
+  listener, reply outbox, REST incl. expiries and admin routes,
+  schedulers, D12–D13), notification REST + web (#205/#199, D24–D28),
+  STOMP client (#185, D23), read-time names (#222, D32), gateway
+  cutover (#176, G1–G12), CI pipeline (#194), recovery #94 (#179/#180),
+  N8 decided (#225–#227). Former "(open)" markers struck where the
+  cited PR decided them; the decisions are the team's, transcribed from
+  the in-repo docs and PR records. The tool made no design decisions.
+  Reviewed by: Leong Wei Zhi (at wiki publish).
 -->
 
 # Technical Solution — D3 Design — Order & Credit Services
 
 Answers to the D3 progress-check questions ([instructions](https://github.com/AY2627S1-CS3219-P23/foc)). Covers all five D3 parts: Order Service, Credit Service, the asynchronous workflow, containerization, and the nice-to-have plan. Demo: Week 10, 15 min + 30 min Q&A.
-Related: [architecture.md] · [credit-service.md] · [notification-service.md] · [D2 design](D2-Design-User-and-Supplier-Services) · **[demo script](D3-Demo-Script)**
+Related: [architecture.md] · [credit-service.md] · [notification-service.md] · [Notification Service D3 page](D3-Design-Notification-Service) · [D2 design](D2-Design-User-and-Supplier-Services) · **[demo script](D3-Demo-Script)**
 
 ```mermaid
 flowchart LR
-    subgraph M["Merged (foundation D3 builds on)"]
-        UA["user-service · supplier-service ·<br/>web SPA · compose stack"]
-        NA["notification pipeline: RabbitMQ consumer ·<br/>dedupe · retry/DLQ · STOMP push"]
-        CO["foc-contracts: 9 request + 2 credit events ·<br/>registry · JSON fixtures"]
+    subgraph M["Merged (as of 2026-10-20)"]
+        UA["user-service · supplier-service ·<br/>web SPA · compose stack ·<br/>recovery/reset #94 · revoke #178"]
+        GW["API gateway + logout denylist<br/>#151 · PR #176 · G1–G12"]
+        ORD["order-service: lifecycle · saga ·<br/>outbox · reads · auth<br/>#187 #202 #208 #213 #214"]
+        CRD["credit-service: operations · listener ·<br/>reply outbox · REST · schedulers<br/>#166–#175 #188–#190 #193 #210 #224"]
+        NA["notification: consumer pipeline ·<br/>REST API #205 · web center #199 ·<br/>STOMP client #185 · names D32 #222"]
+        CO["foc-contracts: 10 request + 2 credit<br/>events · registry · JSON fixtures"]
+        CI["CI pipeline + Claude PR review #194"]
     end
-    subgraph P["Planned (the D3 build)"]
-        ORD["order-service #12–#21 #55 #38"]
-        CRD["credit-service #23–#27 #29 #39 #41"]
-        NR["notification REST API #66 ·<br/>web STOMP client #67"]
-        LOGOUT["logout denylist + API gateway<br/>#151/#90 · PR #176 in review"]
-    end
-    subgraph O["Deferred (carried from D2)"]
-        RESET["recovery / reset #94"]
+    subgraph P["In flight / remaining"]
+        WI["web ↔ order integration PR #217<br/>(order pages run on a mock until it merges)"]
+        SUPV["Order → Supplier: pickup validation F1.1.1 ·<br/>1 km rule F8.1 — not yet wired"]
+        N2H["N2H implementations N1 N2 N4 N5 N8"]
     end
     classDef ok fill:#1a7f37,color:#ffffff
     classDef plan fill:#9a6700,color:#ffffff
-    classDef gap fill:#cf222e,color:#ffffff
-    class UA,NA,CO ok
-    class ORD,CRD,NR,LOGOUT plan
-    class RESET gap
+    class UA,GW,ORD,CRD,NA,CO,CI ok
+    class WI,SUPV,N2H plan
 ```
 
 > ℹ️ Reading this page: everything marked **(chosen: …)** cites the PR/issue or meeting where the team decided it. Everything marked **(open)** is a pending team decision, presented as a factual comparison table; the "repo lean" row only states what the existing record already does, it is not a recommendation.
@@ -75,45 +85,46 @@ flowchart LR
 
 # Backlog status & task allocation
 
-Standing allocation ([README] table) crossed with the live issue list (checked 2026-10-09; no GitHub milestones exist — scheduling lives in `sprint:`/`priority:` labels):
+Standing allocation ([README] table) crossed with the merged record (checked 2026-10-20; no GitHub milestones exist — scheduling lives in `sprint:`/`priority:` labels):
 
-| Member | Core service (D3 work) | N2H | Writeup/demo sections owned |
-| --- | --- | --- | --- |
-| Aung Ko Khant | **Order Service build**: [#12] [#13] [#14] [#16] [#17] [#18] [#20] [#21] [#55] [#38] | N4 centralized logging [#47] | Part 1; Part 3 §1/§3 (producer side) |
-| Ryan Ang Jun Wen | **Credit Service build**: [#23] [#24] [#25] [#26] [#27] [#29] [#39] [#41]; strike the stale "Order/Credit DB open" marker in [architecture.md] once §P2.1 is confirmed | N2 request history [#45] (labeled `service: order` — coordinate with Aung) | Part 2 |
-| Leong Wei Zhi | **Notification completion**: REST API [#66], web STOMP client [#67], [#30] [#54] [#137]; D2 leftovers [#112] [#114] [#115] [#116] [#117] | N1 ratings [#44] (labeled `service: user` — coordinate with Kwey) | Part 3 §2/§4–§6; [demo script](D3-Demo-Script); page upkeep |
-| Kwey Xiu Xi | **User Service leftovers**: [#94] [#98] [#109] [#138] [#147] [#154] (logout denylist [#151]/[#90] left this list — implemented with the API gateway in PR [#176], in review) | N5 cloud deployment / CI-CD [#48] (pairs with Part 4) | Part 4 |
-| Alastair Tan Choon Wei | **Supplier NFRs**: caching [#36], capacity [#37]; co-owner of the order↔supplier reference decision (Part 1 §2 — his service is the referenced one) | **(open — see Part 5)** | Part 1 §2; Part 5 |
+| Member | Core service (D3 work, merged) | Remaining before the session | N2H | Writeup/demo sections owned |
+| --- | --- | --- | --- | --- |
+| Aung Ko Khant | **Order Service built**: scaffold [#187], lifecycle + auth [#202], events + timers [#208], read endpoints [#213], `request.dropped` [#214] | supplier validation F1.1.1 + 1 km rule F8.1 (no Order→Supplier call exists yet); web integration PR [#217] | N4 centralized logging [#47] | Part 1; Part 3 §1/§3 (producer side) |
+| Ryan Ang Jun Wen | **Credit Service complete**: scaffold [#166], topology [#168], operations [#175], reply outbox [#188], REST API [#189], listener [#190], expiry + redistribution [#193], web balance/history/admin pool [#195], upcoming expiries [#210], outbox retention [#224] | account-closure decision (§P2.5) | N2 request history [#45] (labeled `service: order` — coordinate with Aung) | Part 2 |
+| Leong Wei Zhi | **Notification complete**: web STOMP client [#185], REST API + name design [#205]/[#222], Notification Center [#199], dedupe purge [#201], chime [#215] | — | N1 ratings [#44] (labeled `service: user` — coordinate with Kwey) | Part 3 §2/§4–§6; [notification page](D3-Design-Notification-Service); [demo script](D3-Demo-Script); page upkeep |
+| Kwey Xiu Xi | **User Service done for D3**: gateway + logout denylist [#176], recovery/reset [#179]/[#180], session revoke on demote/remove [#183], CI pipeline [#194], Docker-less test skip [#197] | — | N5 cloud deployment / CI-CD [#48] (pairs with Part 4; the CI half landed in [#194]) | Part 4 |
+| Alastair Tan Choon Wei | **Supplier NFRs**: caching [#36], capacity [#37] — still open | the two NFR issues | **N8 supplier bookmarks** (decided — issues [#225]–[#227], design in [supplier-service.md] D8–D13 via PR [#228]) | Part 1 §2; Part 5 |
 
 > ✍️ Flags for the team:
-> 1. **No Order or Credit issue has an assignee yet.** Assign [#12]–[#21]/[#55]/[#38] and [#23]–[#29]/[#39]/[#41] on GitHub so the table above matches the live record before the D3 session.
-> 2. **Alastair has no N2H** — the D3 brief requires every member to contribute at least one N2H feature's worth of effort. Candidates in Part 5 §3; team decision owed.
-> 3. Leong carries the most open assigned issues (5 + demo + notification backlog); the Part 3 split above keeps his share to the already-built consumer side.
+> 1. **Order → Supplier integration is the one unimplemented D3-mandatory edge** (F1.1.1 pickup validation, F8.1 proximity): `/create` currently trusts the client-sent `supplierId`/`supplierName`. Decide whether it lands before the session or is presented as "remaining workflow, design below" (§P1.2).
+> 2. The web's order pages ship behind PR [#217]; until it merges the demo's UI half for orders runs on a mock — the curl script ([D3-Demo-Script]) is the backend-proof path either way.
+> 3. Alastair's N2H is resolved (N8); his supplier NFR issues [#36]/[#37] are now the only unstarted core-service items.
 
 ---
 
 # Architecture (D3 slice)
 
-The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the async paths. One domain and one database per service; services interact only via published APIs (database-per-service). The "no gateway — browser calls each service directly" state this page described is superseded by PR [#176] (in review): an OpenResty API gateway becomes the only published API entry, verifying JWTs and rejecting denylisted (logged-out) tokens on every route ([#151]; decisions G1–G10 in `docs/gateway.md`). The diagram below keeps the service-to-service view — post-merge, every WEB edge runs through the gateway.
+The D3 slice of [architecture.md]: the two new services, their databases, the calls they make, and the async paths. One domain and one database per service; services interact only via published APIs (database-per-service). Since the gateway cutover (PR [#176], merged 2026-10-11): the OpenResty **API gateway** on `${GATEWAY_PORT:-8090}` is the only published API entry — it verifies JWTs and rejects denylisted (logged-out/reset/demoted) tokens on every route ([#151]/[#178]; decisions G1–G12 in [`docs/gateway.md`][gateway.md]), and the backend containers have **no published host ports**. Every WEB edge below runs through it (`/api/order/**`, `/api/credit/**`, …).
 
 ```mermaid
 flowchart LR
     WEB["Web SPA"]
-    ORD["Order Service<br/>scheduler: expiry, auto-complete"]
-    CRD["Credit Service<br/>scheduler: lot expiry, redistribution"]
-    USR["User Service"]
+    GW["API gateway<br/>JWT + denylist G1–G12"]
+    ORD["Order Service<br/>schedulers: pending sweep,<br/>expiry, auto-complete"]
+    CRD["Credit Service<br/>schedulers: lot expiry, redistribution,<br/>outbox publisher + purge"]
     SUP["Supplier Service"]
     NOT["Notification Service"]
     MQ[/"RabbitMQ<br/>request-events · credit-events"/]
-    ODB[("order-db (open)")]
-    CDB[("credit-db")]
-    WEB --> ORD
-    WEB --> CRD
-    ORD -->|"validate pickup F1.1.1 ·<br/>1 km rule F8.1"| SUP
+    ODB[("order-db<br/>PostgreSQL 17")]
+    CDB[("credit-db<br/>PostgreSQL 17")]
+    WEB --> GW
+    GW --> ORD
+    GW --> CRD
+    ORD -.->|"validate pickup F1.1.1 ·<br/>1 km rule F8.1 — not yet wired"| SUP
     MQ ==>|"submitted · completed ·<br/>cancelled · expired"| CRD
     CRD ==>|"credit.reserved ·<br/>credit.reservation-rejected"| MQ
     MQ ==>|"reservation replies"| ORD
-    ORD ==>|"event per transition F0.2"| MQ
+    ORD ==>|"event per transition F0.2<br/>(transactional outbox)"| MQ
     MQ ==> NOT
     NOT ==>|"STOMP ≤5 s NFR1"| WEB
     ORD --- ODB
@@ -126,23 +137,22 @@ Vocabulary: the domain object is a **request** (decision D22 in [notification-se
 
 # Part 1 — Order Service
 
+Built across PRs [#187] (scaffold), [#202] (lifecycle + ownership + auth), [#208] (events, expiry and auto-complete timers), [#213] (read endpoints, filters, sort) and [#214] (`request.dropped`); service record: [order-service README]. The web pages exist ([#192]) but run on a mock until PR [#217] integrates them.
+
 ## §1 Database choice & schema — `F0.1 · F1.1 · NFR1`
 
-**(open)** — [architecture.md] lists the Order DB engine as a pending team decision. Factual comparison:
+**(chosen: PostgreSQL 17 + Spring Data JPA — Ko-Khan via options Q&A, 2026-10-10, when `order-db` was wired into compose; recorded in [architecture.md].)** The comparison that decided it (kept for the mentor's "why" question):
 
-|   | PostgreSQL + Spring Data JPA | MongoDB + Spring Data MongoDB |
+|   | PostgreSQL + Spring Data JPA (chosen) | MongoDB + Spring Data MongoDB |
 | --- | --- | --- |
-| Multi-row ACID transaction (state flip + timestamps + outbox row, if chosen in §P2.5) | yes, default | multi-document transactions require a replica set |
-| Atomic conditional update for single-winner transitions (§6) | single `UPDATE … WHERE status='CREATED'`, or JPA `@Version` | single-document `findAndModify` equivalent |
-| Request shape | fixed columns — the request record has a stable, flat shape (see below) | flexible documents — no schema migration needed on field changes |
-| List/filter queries (state, supplier, courier, paging — F2, §4) | SQL + JPA paging, as in supplier-service | query API + indexes, equivalent capability |
-| Migration tooling already in the repo | Flyway (user-service precedent, [#147]) | none in repo |
-| Team precedent | user, supplier, notification, credit (per [credit-service.md] D1) all chose PostgreSQL | none |
-| Compose footprint | one more `postgres` container (pattern exists ×3) | first `mongo` container + new ops knowledge |
+| Multi-row ACID transaction (state flip + timestamps + **outbox row** — now real, §3) | yes, default | multi-document transactions require a replica set |
+| Atomic single-winner transitions (§6) | JPA `@Version` / conditional `UPDATE` | single-document `findAndModify` equivalent |
+| Request shape | fixed columns — stable, flat (see below) | flexible documents |
+| List/filter queries (state, supplier, courier, credit range, dates, paging — F2, §4) | SQL + JPA paging, as in supplier-service | equivalent capability |
+| Team precedent | the other four services all run PostgreSQL | none |
+| Compose footprint | one more `postgres` container | first `mongo` container + new ops knowledge |
 
-Repo lean (factual): every implemented service runs PostgreSQL; the mentor question "justify based on order data, consistency and scalability" is answerable for either engine — the consistency column above is the discriminating one for atomic state transitions.
-
-Proposed schema (**bold = NOT NULL**; fields marked ✧ exist only under the snapshot/hybrid option of §2's open decision):
+The consistency column was the discriminating one: a transition commits the state flip, its timestamp **and its outbox event row** in one transaction. Schema is derived by JPA (`ddl-auto: update` — see §P4.4); the implemented `requests` table:
 
 ```mermaid
 erDiagram
@@ -150,52 +160,61 @@ erDiagram
         bigint id PK "req"
         bigint requester_id "req - JWT sub of creator"
         bigint courier_id "opt - null until accepted"
-        bigint supplier_id "req - pickup, Supplier service id (F1.1.1)"
-        text supplier_name "opt - snapshot at creation (open, see §2)"
+        bigint supplier_id "req - pickup, Supplier service id"
+        text supplier_name "req - snapshot at creation (see §2)"
         text dropoff_location "req - free text (F1.1)"
         text item "req - what to fetch (F1.1)"
         int credit_amount "req - integer >= 1 (F1.1.3)"
-        text status "req - CREATED/ACCEPTED/COLLECTED/COMPLETED/CANCELLED/EXPIRED (F0.1)"
+        text status "req - the nine states of §3 (F0.1 + saga)"
         timestamptz deadline "req - must be future at creation (F1.1.2)"
         timestamptz accepted_at "opt"
         timestamptz collected_at "opt"
         timestamptz arrived_at "opt - starts the 1 h auto-complete clock (F7.2)"
         timestamptz created_at "req"
-        bigint version "req - optimistic lock"
+        bigint version "req - optimistic lock (§6)"
+    }
+    outbox_event {
+        uuid event_id PK
+        varchar event_type
+        text payload
+        timestamptz created_at
+        timestamptz sent_at "null = not yet published"
     }
 ```
 
-`credit_amount` is the reward reserved against the requester (Credit F2.1); `status` holds exactly the six D1 states, with `COMPLETED`/`CANCELLED`/`EXPIRED` terminal (F0.1.1). No credit balance is stored here — balances live only in the Credit Service (database-per-service).
+`credit_amount` is the reward reserved against the requester (Credit F2.1); `status` holds D1's six states plus the saga's `PENDING`/`REJECTED` and the courier-arrival `ARRIVED` (§3). No credit balance is stored here — balances live only in the Credit Service (database-per-service). `outbox_event` is the transactional outbox (§P2.5, same shape as credit-service's D10).
 
 ## §2 References to other services' data — `F1.1.1 · F8.1`
 
-A request references a **supplier** (pickup, validated at creation via sync REST — Order → Supplier, [architecture.md] dependency table) and two **users** (requester, courier) by their service-owned IDs; the JWT `sub` is the same platform user ID used in event `parties[]`.
+A request references a **supplier** (pickup) and two **users** (requester, courier) by their service-owned IDs; the JWT `sub` is the same platform user ID used in event `parties[]`.
 
-What happens when referenced data changes is the question D2 explicitly punted here ("rename/snapshot question goes to Order Service design", [D2 open items](D2-Design-User-and-Supplier-Services#open-items)) — supplier **delete** is already decided: hard delete, with a future guard that deleting a supplier with outstanding orders is rejected ([supplier-service.md] D5, team meeting 2026-09-29).
+**(chosen in implementation: ID + name snapshot — PRs [#202]/[#213].)** `/create` stores `supplier_id` plus a required `supplier_name` taken at creation — the middle ground of the table below (the hybrid column, name-only): listings never fan out to the Supplier Service, a later rename or hard delete leaves history readable, and the ID remains for live lookups when acting. The comparison the decision came from:
 
-**(open)** — how a request carries supplier/user display data:
-
-|   | ID reference only | Full snapshot at creation | Hybrid: ID + display snapshot (name, location) |
+|   | ID reference only | Full snapshot at creation | **Hybrid: ID + name snapshot (implemented)** |
 | --- | --- | --- | --- |
-| Supplier renamed while request active | listing shows new name (live lookup) | shows name as at creation | ID resolves live where possible; snapshot shown for history |
-| Supplier hard-deleted (guard rejects only *outstanding* orders — completed ones survive) | completed request can no longer resolve the name | unaffected | unaffected (snapshot keeps the record readable) |
+| Supplier renamed while request active | listing shows new name (live lookup) | shows name as at creation | snapshot shown; ID resolves live where needed |
+| Supplier hard-deleted (guard rejects only *outstanding* orders — completed ones survive, [supplier-service.md] D5) | completed request can no longer resolve the name | unaffected | unaffected |
 | User soft-deleted then purged on day 31 ([user-service README]) | order history shows an unresolvable ID | unaffected | unaffected |
-| Runtime coupling when listing requests | every list call fans out to Supplier/User | none | none for display; live lookup only when acting |
-| Storage | minimal | duplicates every display field | duplicates 2–3 fields |
-| Repo precedent (factual) | — | the event records in [foc-contracts] already carry flat `pickupLocation`/`dropoffLocation` strings rather than bare IDs | same precedent |
+| Runtime coupling when listing requests | every list call fans out to Supplier/User | none | none |
+| Storage | minimal | duplicates every display field | duplicates one field |
+
+> ✍️ **Gap (Order owner + Alastair):** today `supplierId`/`supplierName` are **client-supplied and unvalidated** — no Order→Supplier call exists yet. F1.1.1 (pickup must be a known supplier) and F8.1 (1 km proximity rule, which needs the supplier coordinates [supplier-service.md] D6 stores) are the remaining mandatory integration; [architecture.md] keeps the edge. Until it lands, the F8.1 row in §5's table is design, not code.
 
 ## §3 State machine — `F0 · F3–F8`
 
+As implemented in `OrderStateMachine` ([#202]/[#208]; the saga states per [credit-service.md] D7–D8). Two states were added to the D1 six for the saga (`PENDING`, `REJECTED`), and **`ARRIVED` was promoted to a real state** — the D1 design treated courier-arrival as a non-state event, but the implementation needs it as the only state `COMPLETE` is allowed from, and as the anchor for the F7.2 auto-complete clock:
+
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDING : POST /requests (publishes request.submitted)
+    [*] --> PENDING : POST /create (request.submitted via outbox)
     PENDING --> CREATED : credit.reserved
     PENDING --> REJECTED : credit.reservation-rejected
-    PENDING --> CANCELLED : no reply within the waiting time
+    PENDING --> CANCELLED : no reply in 30 s (pending sweep)
     CREATED --> ACCEPTED : courier accepts (F3.1)
-    ACCEPTED --> CREATED : courier cancels (F5.2, relist)
+    ACCEPTED --> CREATED : courier drops (F5.2, relist — request.dropped)
     ACCEPTED --> COLLECTED : courier marks collected (F4.1)
-    COLLECTED --> COMPLETED : requester confirms (F7.1)<br/>or auto 1 h after arrival (F7.2)
+    COLLECTED --> ARRIVED : courier at drop-off (F4.1.2)
+    ARRIVED --> COMPLETED : requester confirms (F7.1)<br/>or auto 1 h after arrival (F7.2)
     CREATED --> CANCELLED : requester cancels (F5.1)
     CREATED --> EXPIRED : deadline passes (F6.1)
     ACCEPTED --> EXPIRED : deadline passes before collect (F6.2)
@@ -205,83 +224,87 @@ stateDiagram-v2
     EXPIRED --> [*]
 ```
 
-**(chosen: the credit side of every transition is a saga by choreography — [credit-service.md] D7–D9, [#163].)** Order makes **no synchronous call** to the Credit Service. It publishes request events and reacts to `credit.reserved` or `credit.reservation-rejected`; a new request starts as `PENDING` and is hidden from couriers until the reservation is confirmed.
+**(chosen: the credit side of every transition is a saga by choreography — [credit-service.md] D7–D9, [#163]; both halves now run.)** Order makes **no synchronous call** to the Credit Service. It publishes request events through its **transactional outbox** (the event row commits with the state flip; a poller publishes with publisher confirms — [#208], copying credit-service's D10) and consumes the replies on its own queue `order-service.credit-events` with a 2 s × 5 retry leg and a DLQ (credit's D11 layout). A new request starts `PENDING` and is hidden from couriers until the reservation is confirmed; still PENDING after `ORDER_PENDING_TIMEOUT_MS` (30 s, swept every 15 s), it is cancelled so a late reservation gets released.
 
-Every transition is **atomic inside the service** — a compare-and-set on the current state (mechanism: §6); the loser of any race gets `409 Conflict` problem+json naming the actual state. Every transition publishes exactly one event (F0.2). `CourierArrived` is an **additional non-state event** sent while `COLLECTED` (F4.1.1–F4.1.2) — it notifies the requester and starts the F7.2 clock, but is not a state of its own.
+Every transition is atomic inside the service (one `@Version`-guarded commit, §6); the loser of any race gets `409` naming the message. Every transition publishes exactly one event (F0.2). The implemented table:
 
-| From → To | Trigger | Who may trigger | Conditions | Credit effect (async, on the event; keyed by the request ID) | Event | Invalid attempt → |
-| --- | --- | --- | --- | --- | --- | --- |
-| — → PENDING | `POST /requests` | any authenticated user (becomes requester) | supplier exists (F1.1.1) · deadline in future (F1.1.2) · integer reward ≥ 1 (F1.1.3) | reserve, or record the refusal | `RequestSubmitted` | 400 field errors |
-| PENDING → CREATED | `credit.reserved` arrives | system | state PENDING | — (now held) | `RequestCreated` | a reply for a request no longer PENDING is ignored |
-| PENDING → REJECTED | `credit.reservation-rejected` arrives | system | state PENDING | — (nothing held) | `RequestRejected` | same |
-| PENDING → CANCELLED | no reply within Order's waiting time | system | state PENDING | release (records the request as released even if nothing was reserved, so a late reservation cannot happen) | `RequestCancelled` | — |
-| CREATED → ACCEPTED | `POST /requests/{id}/accept` | any user **except the requester** | state still CREATED (single winner, §6) · 1 km rule against the courier's active requests (F8.1) | — (reservation already held) | `RequestAccepted` | 403 self-accept · 409 already taken/terminal · 422 proximity |
-| ACCEPTED → COLLECTED | `POST /requests/{id}/collect` | assigned courier only | state ACCEPTED | — | `RequestCollected` | 403 not the courier · 409 wrong state |
-| (no change) | `POST /requests/{id}/arrive` | assigned courier only | state COLLECTED | — | `CourierArrived` (starts F7.2 clock) | 403 / 409 |
-| COLLECTED → COMPLETED | `POST /requests/{id}/complete` or scheduler 1 h after arrival (F7.2) | requester, or system | state COLLECTED | transfer → courier | `RequestCompleted` | 403 not the requester · 409 wrong state · a redelivered event changes nothing in Credit (Credit NFR2.2.1) |
-| ACCEPTED → CREATED | `POST /requests/{id}/cancel` | assigned courier | before collection (F5.2.2 rejects once COLLECTED) | — (reservation stays held; request relists, F5.2.1) | **(open — Order owner)**: not `request.cancelled`, which the Credit Service treats as final and releases on ([credit-service.md] "What this design needs from other services") | 403 / 409 |
-| CREATED → CANCELLED | `POST /requests/{id}/cancel` | requester | state CREATED only (F5.1.1) | release | `RequestCancelled` | 403 / 409 (e.g. accepted first) |
-| CREATED → EXPIRED | expiry mechanism (open, §P2.5 table E) | system | deadline passed, never accepted (F6.1) | release | `RequestExpired` | — (accept arriving after expiry gets 409) |
-| ACCEPTED → EXPIRED | expiry mechanism | system | deadline passed before collection (F6.2) | release | `RequestExpired` | — |
+| From → To | Trigger | Who may trigger | Credit effect (async, keyed by request ID) | Event published | Invalid attempt → |
+| --- | --- | --- | --- | --- | --- |
+| — → PENDING | `POST /create` | any authenticated user (becomes requester) | reserve, or record the refusal | `request.submitted` | 400 listing **every** problem at once (missing fields, `creditAmount` < 1, past `deadline`) |
+| PENDING → CREATED | `credit.reserved` | system (reply listener) | — (now held) | `request.created` | a reply for a request no longer PENDING is ignored |
+| PENDING → REJECTED (final) | `credit.reservation-rejected` | system | — (nothing held) | `request.rejected` (with Credit's reason) | same |
+| PENDING → CANCELLED | pending sweep, no reply in 30 s | system | release (an amount-0 `RELEASED` record if nothing was reserved, so a late reservation cannot stick) | `request.cancelled` | — |
+| CREATED → ACCEPTED | `POST /accept` | any user **except the requester** | — (reservation already held) | `request.accepted` | 409 self-accept · 409 wrong state · 409 past deadline (before the sweep ran) |
+| ACCEPTED → COLLECTED | `POST /collect` | assigned courier only | — | `request.collected` | 404 not the courier (masking, §5) · 409 wrong state |
+| ACCEPTED → CREATED | `POST /drop` | assigned courier, before collection | — (**reservation stays held** for the next courier) | `request.dropped` ([#214] — a distinct type: `request.cancelled` would release the reward) | 404 / 409 |
+| COLLECTED → ARRIVED | `POST /arrive` | assigned courier only | — (starts the F7.2 clock) | `request.courier-arrived` | 404 / 409 |
+| ARRIVED → COMPLETED | `POST /complete` or auto-complete sweep 1 h after arrival (F7.2) | requester, or system | transfer → courier | `request.completed` | 404 not the requester · 409 wrong state |
+| CREATED → CANCELLED | `POST /cancel` | requester | release | `request.cancelled` | 404 / 409 (e.g. accepted first, F5.1.1) |
+| CREATED / ACCEPTED → EXPIRED | expiry sweep (every 5 min) past `deadline` | system | release | `request.expired` | — (a late accept gets 409) |
 
-COLLECTED never expires (F6.3). F6.4 re-release of an expired request = a brand-new `POST /requests` (new reservation, new id).
+COLLECTED and ARRIVED never expire (F6.3). F6.4 re-release of an expired request = a brand-new `POST /create` (new reservation, new id). The ACCEPTED→CREATED event question this page used to carry as **(open)** was answered by [#214]: a courier drop is its own event type, `request.dropped`, with `parties` = the requester only — exactly so the Credit Service, which releases on `request.cancelled`, never sees a drop as final.
 
-> ✍️ Flags for the Order owner (from [credit-service.md], "What this design needs from other services" and "Requirements to revise"):
-> 1. `PENDING` and `REJECTED` are two states beyond D1's six. §1's schema and §4's queries above still list the six; Order F0.1, F1.1, F1.1.4 and Credit F2.1.3 need rewording by the team.
-> 2. An insufficient balance is no longer a 422 on `POST /requests`: the request is accepted as `PENDING` and ends `REJECTED` shortly after.
-> 3. The waiting time before a `PENDING` request is cancelled is Order's to set.
+> ✍️ Still owed to the D1 document (from [credit-service.md] "Requirements to revise"): `PENDING`/`REJECTED`/`ARRIVED` are three states beyond D1's six, and an insufficient balance is no longer a synchronous 422 on create — the request ends `REJECTED` shortly after. Order F0.1, F1.1, F1.1.4 and Credit F2.1.3 need rewording by the team.
 
 ## §4 API design — query patterns — `F2 · NFR1.1`
 
-Proposed contract (no code yet — align when endpoints land, as D2 did for supplier writes). Transition actions are the POSTs in §3's table; queries:
+As implemented ([order-service README] is the contract of record). All routes sit behind the gateway (`/api/order/**`, prefix stripped in transit) and require the platform JWT. Transition actions are the POSTs in §3's table — `POST /create|accept|collect|arrive|drop|cancel|complete`, each with a small JSON body (`requestId`, plus the six request fields on `/create`), answering `{"message": "…"}`.
+
+Queries, paged like the supplier listing (`page` from 0, `size` 1–100 default 20, `{content, page, size, totalElements, totalPages}` envelope), newest first:
 
 | Endpoint | Returns | Access |
 | --- | --- | --- |
-| `GET /requests?state=CREATED&page=&size=` | open errands for couriers (F2.1), paged like supplier listing | any authenticated |
-| `GET /requests/{id}` | full request detail | requester, assigned courier, or ADMIN/OWNER |
+| `GET /requests?state=CREATED&page=&size=` | open errands for couriers (F2.1); only CREATED is accepted as `state`, and **past-deadline requests are hidden** even before the expiry sweep runs ([#213]) | any logged-in user |
+| `GET /requests/{id}` | the request in full (every column incl. `requesterId`, `courierId`, step timestamps) | requester, assigned courier, or ADMIN/OWNER — anyone else gets **404** (§5) |
 | `GET /requests/mine?role=requester&state=` | caller's requests as requester | the caller |
 | `GET /requests/mine?role=courier&state=` | caller's assigned deliveries | the caller |
-| `GET /users/{id}/requests` | any user's requests (admin view) | ADMIN/OWNER |
+| `GET /users/{id}/requests?state=` | any user's requests as requester or courier (admin view) | ADMIN/OWNER; others 403 |
 
-Validation mirrors D2's conventions: Bean Validation on the request DTO, RFC 7807 `problem+json` with the cause in `detail`, 401 missing/invalid token, 403 wrong role or relationship, 409 state conflicts.
+Every list also takes optional AND-combined filters — `supplierId`, `minCredit`/`maxCredit` (inclusive, ≥ 1), `deadlineAfter`/`deadlineBefore` and `createdFrom`/`createdTo` (ISO-8601 instants with offset), and `sort` = `createdAt` (default) or `deadline` (nearest first). An inverted range, unknown `sort`, or wrong-typed value is a 400 naming the parameter; list items are trimmed to the display fields. Validation conventions: `/create` returns one 400 listing **all** field problems at once; 401 problem+json for a missing/invalid token.
 
 ## §5 Authorization — identity *and* relationship — `User F6.1 · Order F8`
 
-Two checks on every mutating call, both backend-enforced (never only hidden UI controls — the D2 pattern):
+Two checks on every mutating call, both backend-enforced ([#202]; never only hidden UI controls — the D2 pattern):
 
-1. **Identity/role** from the JWT (`sub`, `role`), verified locally with the shared secret as in every other service.
+1. **Identity** from the JWT `sub` (verified locally with the shared secret; the gateway has already checked signature, expiry and the denylist).
 2. **Relationship** from the request row: `requester_id` / `courier_id` compared against `sub`.
+
+A deliberate twist on the D2 convention: a step by the **wrong person answers 404, not 403** — the same answer as a nonexistent id — so a stranger cannot probe whether a request exists (no existence oracle; the same choice notification-service made in D26). Self-accept is the exception: the requester *can* see their own request, so `/accept` answers **409** ("you cannot accept your own request") rather than masking.
 
 | Action | USER (unrelated) | Requester | Assigned courier | ADMIN/OWNER |
 | --- | --- | --- | --- | --- |
-| accept | ✅ (becomes courier) | ❌ 403 self-accept | n/a | role alone grants nothing — admins don't deliver |
-| collect / arrive | ❌ 403 | ❌ 403 | ✅ | ❌ 403 |
-| complete | ❌ 403 | ✅ | ❌ 403 | ❌ 403 |
-| cancel | ❌ 403 | ✅ from CREATED | ✅ from ACCEPTED | ❌ 403 |
-| view detail | ❌ 403 | ✅ | ✅ | ✅ (read-only oversight) |
+| accept | ✅ (becomes courier) | ❌ 409 self-accept | n/a | role alone grants nothing — admins don't deliver |
+| collect / arrive / drop | ❌ 404 | ❌ 404 | ✅ | ❌ 404 |
+| complete | ❌ 404 | ✅ | ❌ 404 | ❌ 404 |
+| cancel | ❌ 404 | ✅ from CREATED | ❌ 404 (a courier *drops* instead) | ❌ 404 |
+| view detail | ❌ 404 | ✅ | ✅ | ✅ (read-only oversight) |
+| `GET /users/{id}/requests` | ❌ 403 | — | — | ✅ |
 
-**Same student as requester and courier at once** (mentor question): requester/courier are *modes*, not roles (D2 §1) — one account may hold open requests *and* deliveries simultaneously; the only restriction is per-request (`caller ≠ requester` on accept, F6.1.1). The F8.1 proximity rule is computed **entirely server-side**: it compares the stored `latitude`/`longitude` of the new request's supplier against the suppliers of the courier's own ACCEPTED/COLLECTED requests ([supplier-service.md] D6 stores coordinates for exactly this) — no client-supplied location is trusted.
+**Same student as requester and courier at once** (mentor question): requester/courier are *modes*, not roles (D2 §1) — one account may hold open requests *and* deliveries simultaneously; the only restriction is per-request (`caller ≠ requester` on accept, F6.1.1). The F8.1 proximity rule will be computed **entirely server-side** against the supplier coordinates [supplier-service.md] D6 stores — no client-supplied location is trusted — but is **not yet implemented** (§2's gap).
 
 ## §6 Concurrency & corner cases — `F3.1.2 · NFR2.2`
 
-**(open)** — the single-winner mechanism:
+**(chosen: optimistic locking via JPA `@Version` — the `requests` entity carries a `version` column, [#202]; user-service precedent [#135].)** The options that were compared:
 
-|   | Conditional UPDATE (`… SET status='ACCEPTED', courier_id=? WHERE id=? AND status='CREATED'`, check rows-affected) | Optimistic `@Version` + retry | Pessimistic `SELECT … FOR UPDATE` |
+|   | Conditional UPDATE (check rows-affected) | **Optimistic `@Version` (chosen)** | Pessimistic `SELECT … FOR UPDATE` |
 | --- | --- | --- | --- |
-| Two couriers accept simultaneously | exactly one row updated; other sees 0 rows → 409 | one commit wins; loser gets `OptimisticLockException` → mapped to 409 | second blocks until first commits, then fails the state check |
+| Two couriers accept simultaneously | exactly one row updated; other sees 0 rows → 409 | one commit wins; the loser's stale version fails the commit → 409 | second blocks until first commits, then fails the state check |
 | Accept vs cancel/expiry at the same instant | same single-statement guarantee | same, via version bump | same, via lock ordering |
-| Extra reads/retries | none | retry loop on conflict | lock held across the transaction |
-| Repo precedent (factual) | — | user-service ([#135]) uses `@Version` | [credit-service.md] D2 uses pessimistic row locks |
+| Extra reads/retries | none | none needed — the loser is simply refused (the state check would fail a retry anyway) | lock held across the transaction |
+| Repo precedent (factual) | — | user-service ([#135]) | [credit-service.md] D2 (pessimistic) — chosen there because credit ops *must* queue, not fail |
 
-Corner cases (answered identically under any option, because every transition is one atomic CAS):
+Corner cases (each is one atomic state-checked commit, so the answers follow mechanically):
 
-- **Acceptance arrives together with cancellation/expiry:** both race on `status='CREATED'`; exactly one wins, the other returns 409 with the actual state. If expiry wins, `request.expired` is published and the Credit Service releases; a late accept cannot resurrect the request (terminal state).
-- **Completion submitted twice** (double-click, or manual confirm racing the F7.2 auto-complete): the state CAS admits one `COLLECTED→COMPLETED`; only the winner publishes `request.completed`, and a redelivered copy changes nothing in the Credit Service (Credit NFR2.2.1) — one payment, ever.
-- **Courier cancels while requester confirms completion:** cancel requires ACCEPTED, complete requires COLLECTED — disjoint preconditions, so no interleaving produces both.
+- **Acceptance arrives together with cancellation/expiry:** both race on `status=CREATED`; exactly one wins, the other returns 409 with the actual state. If expiry wins, `request.expired` is in the outbox of the same commit and the Credit Service releases; a late accept cannot resurrect the request (terminal state). `/accept` additionally refuses a past-deadline request outright, so the race window is only the sweep interval.
+- **Completion submitted twice** (double-click, or manual confirm racing the F7.2 auto-complete): the state machine admits one `ARRIVED→COMPLETED`; only the winner writes `request.completed` to the outbox. Even a *redelivered broker copy* changes nothing in the Credit Service — the reservation's status is already `TRANSFERRED` (Credit NFR2.2.1) — one payment, ever.
+- **Courier drops while requester confirms completion:** drop requires ACCEPTED, complete requires ARRIVED — disjoint preconditions, so no interleaving produces both.
+- **Reply for a request that moved on:** a `credit.reserved` arriving after the 30 s pending sweep cancelled the request is ignored by the state check, and the sweep's `request.cancelled` has already told Credit to release — the saga converges.
 
 ---
 
 # Part 2 — Credit Service
+
+Complete and running end to end: scaffold [#166], exchange topology [#168], operations [#175], reply outbox + publisher [#188], read API [#189], request-event listener [#190], expiry + monthly redistribution scheduler [#193] (D12), upcoming-expiries route [#210], web balance/history/admin-pool pages [#195], outbox retention purge [#224] (D13). Design of record: [credit-service.md] (decisions D1–D13).
 
 ## §1 Database choice & data model — `F1 · F4 · F5 · NFR2`
 
@@ -389,7 +412,7 @@ As decided, "first credit read" is wider than the column says: the first request
 - **Release** (`request.cancelled`, `request.expired`): `HELD → RELEASED`; each slice returns to the lot it was taken from, so no lot is created and the credits keep their expiry and place in the spend order. A repeat changes nothing. With no record yet, an amount-0 `RELEASED` record is written so a late `request.submitted` is ignored.
 - **Transfer** (`request.completed`): `HELD → TRANSFERRED`, requester's `reserved` down, courier's `available` up as a **new lot earned now** (3-month expiry clock starts, D4; the lifetime is configuration, `CREDIT_EARNED_CREDIT_LIFETIME_MONTHS`), two history rows. A repeat changes nothing (NFR2.2.1); a crash mid-transfer rolls back whole and the unacknowledged event is redelivered (F5.1.1).
 
-What each event does in every record status is the table in [credit-service.md] "How each event is handled"; how lots are spent, returned and expired, with a worked example, is the section of that name; the failure matrix is its "Failure and retry behaviour". The three operations are implemented and tested in [#169]; nothing reaches them end to end until the reply outbox, the listener and the read API land.
+What each event does in every record status is the table in [credit-service.md] "How each event is handled"; how lots are spent, returned and expired, with a worked example, is the section of that name; the failure matrix is its "Failure and retry behaviour". All of it is live: the operations ([#175]), the reply outbox and its publisher ([#188], D10 — publisher confirms + mandatory flag, 1 s poll, unroutable replies parked 30 s), the listener ([#190], D11 — 2 s × 5 retry then DLQ; a conflicting event dead-letters, a too-early `request.completed` retries) and the daily expiry/redistribution scheduler ([#193], D12 — 00:00 Asia/Singapore and at startup; a missed month is completed by the next run). Sent outbox rows are purged after 30 days ([#224], D13); the reservations, lots and history are the ledger and are never purged.
 
 ```mermaid
 sequenceDiagram
@@ -411,13 +434,14 @@ sequenceDiagram
 
 | Interface | Operations | Callers |
 | --- | --- | --- |
-| **Credit account REST API** (read-only) | `GET /credits/me` — own balances (F4.1) · `GET /credits/me/history` — own transaction history, paged, with amount and date-range filters (F4.1.2–3) | Web (the JWT caller's own data only) |
+| **Credit account REST API** (read-only, via the gateway `/api/credit/**`) | `GET /credits/me` — own balances (F4.1) · `GET /credits/me/history` — own transaction history, paged, amount and date-range filters (F4.1.2–3) · `GET /credits/me/expiries` — the caller's expiring lots, soonest first ([#210], F6.1) | Web (the JWT caller's own data only) |
+| **Admin REST routes** (read-only) | `GET /credits/admin/pool` — pool balance, account count, a share/remainder preview of a redistribution now, the last recorded run, the next run time · `GET /credits/admin/redistributions` — recorded months, paged ([#193]/[#195]) | Web admin dashboard; `role` must be ADMIN/OWNER, 403 otherwise |
 | **Request events consumed** (`request-events` exchange) | `request.submitted` → reserve · `request.completed` → transfer · `request.cancelled` / `request.expired` → release | published by the Order Service |
 | **Reply events published** (`credit-events` exchange) | `credit.reserved` · `credit.reservation-rejected` | consumed by the Order Service |
 
-There is **no internal operations API**: the User Service does not provision (§2) and the Order Service does not call reserve, release or transfer (§3). The REST API changes no balance, apart from creating the caller's account on first read (§2).
+There is **no internal operations API**: the User Service does not provision (§2) and the Order Service does not call reserve, release or transfer (§3). The REST API changes no balance, apart from creating the caller's account on first read (§2). Neither admin route writes anything — there is deliberately no admin credit-adjustment endpoint in committed scope (that is N7's territory).
 
-The REST contract, as proposed in [#168] (not merged yet — [credit-service.md] "Read API contract" once it is):
+The merged contract ([#189]; of record in [credit-service.md] "Read API contract"):
 
 ```json
 GET /credits/me
@@ -430,34 +454,34 @@ GET /credits/me/history?page=&size=&minAmount=&maxAmount=&from=&to=
   ],
   "page": 0, "size": 20, "totalElements": 1, "totalPages": 1
 }
+
+GET /credits/me/expiries
+{ "items": [ { "amount": 3, "expiresAt": "2027-01-12T07:41:09Z" } ] }
 ```
 
-- The page is supplier-service's `PageResponse` shape; `page` from 0, `size` default 20, 1 to 100. A page past the last one is 200 with empty `content`.
-- Order is fixed: `occurredAt` descending, then `id` descending. No sort parameter.
-- Filters are optional and combine: `minAmount` / `maxAmount` inclusive, `from` inclusive, `to` exclusive. `from` and `to` are full ISO-8601 instants with an offset, like `occurredAt` (`2026-10-10T08:00:00Z`); a date alone is a 400. The web page sends UTC.
-- `amount` is always positive; whether a row is a gain or a loss follows from `type`. `requestRef` is null for rows not about a request.
-- 400 problem+json for an invalid filter, a `page` below 0 or a `size` outside 1 to 100; 401 for a missing or invalid token; never 404: an account always exists, and no history is an empty page.
+- The page is supplier-service's `PageResponse` shape; `page` from 0, `size` default 20, 1 to 100 — hand-validated, not Spring `Pageable`, so out-of-range values 400 instead of being silently clamped. A page past the last one is 200 with empty `content`.
+- History order is fixed: `occurredAt` descending, then `id` descending. No sort parameter. Filters are optional and combine: `minAmount`/`maxAmount` inclusive, `from` inclusive, `to` exclusive — full ISO-8601 instants with an offset (`2026-10-10T08:00:00Z`); a date alone is a 400. The web page sends UTC.
+- `amount` is always positive; gain or loss follows from `type`. `requestRef` is null for rows not about a request.
+- Expiries list every lot still holding credits, `expiresAt` ascending; the never-expiring sign-up lot, drained lots and held (reserved) credits are left out. An already-past `expiresAt` means the lot waits for that night's expiry run.
+- 400 problem+json for an invalid filter/page/size; 401 for a missing or invalid token; 403 only on the admin routes; never 404: an account always exists, and no history is an empty page.
 
 ## §5 Cross-service failure & incomplete operations — `NFR2 · Order F1.1.4`
 
 The two mentor scenarios, and what detects/repairs each:
 
-| Scenario | What happens | Detection & resolution |
+| Scenario | What happens | Detection & resolution (as built) |
 | --- | --- | --- |
-| **A request is saved, but its reservation never completes** (the event or the reply is lost or delayed, or Credit is down) | the request stays `PENDING`, hidden from couriers | Order saves the request first and only then publishes `request.submitted`, so a reservation never exists without a request behind it. Credit down: the event waits in Credit's durable queue. No reply within Order's waiting time: Order cancels the request and publishes `request.cancelled`, which releases a reservation that happened anyway ([credit-service.md] failure table) |
-| **Request completed, but Credit temporarily down for the transfer** | request row says COMPLETED, payment pending | Order completes regardless; `request.completed` waits in Credit's durable queue and the transfer runs when Credit is back. A failure while processing goes to Credit's retry queue, then its dead-letter queue for inspection (D11). A redelivered event is safe: the record's status lets the transfer happen once |
+| **A request is saved, but its reservation never completes** (the event or the reply is lost or delayed, or Credit is down) | the request stays `PENDING`, hidden from couriers | Order commits the request row and the `request.submitted` outbox row together, so a reservation never exists without a request behind it. Credit down: the event waits in Credit's durable queue. No reply within 30 s: the pending sweep cancels the request and `request.cancelled` releases a reservation that happened anyway ([credit-service.md] failure table) |
+| **Request completed, but Credit temporarily down for the transfer** | request row says COMPLETED, payment pending | Order completes regardless; `request.completed` waits in Credit's durable queue and the transfer runs when Credit is back. A failure while processing goes to Credit's retry queue (2 s × 5), then its dead-letter queue for inspection (D11). A redelivered event is safe: the record's status lets the transfer happen once |
 | **Account deleted with non-zero balance** (User F3.1.3 purge, F6.1.3 admin removal) | credits would vanish — breaks the closed economy | **(open)** — [credit-service.md] open item, table below |
 
-**(chosen: transactional outbox + relay — [credit-service.md] "What this design needs from other services", [#163])** — how Order orders its two effects (local commit + event), i.e. the consistency pattern. The Credit Service uses the same pattern for its replies (D10). The options that were compared:
+**(chosen and built on both sides: transactional outbox + relay.)** Credit's replies go through its `outbox_event` table, published with publisher confirms and the mandatory flag (D10, [#188]); Order copied the same pattern for all its request events ([#208]) — the outbox row commits with the state flip, a poller publishes and marks rows sent, and a 30-day retention purge removes sent rows (Credit D13, [#224]). The options that were compared when this was open:
 
-|   | Transactional outbox + relay | Publish/call after commit + periodic reconciliation | Manual repair via DLQ/ops |
+|   | **Transactional outbox + relay (chosen)** | Publish/call after commit + periodic reconciliation | Manual repair via DLQ/ops |
 | --- | --- | --- | --- |
 | Event lost after DB commit possible? | no (outbox row commits with the state flip; relay retries) | yes, in the crash window — the reconciler re-emits | yes, until noticed |
-| Duplicate events produced | yes (at-least-once) — safe: consumer dedupes by `eventId` (D4/D19, already built) | yes — same safety | n/a |
-| New infrastructure | outbox table + poller in order-service | sweep job comparing states | none |
-| Repo precedent (factual) | none yet — order-service is the system's first event **producer** | the sweep pattern matches the three existing `@Scheduled` jobs | DLQ already exists ([notification-service.md] D7) |
-
-> ✍️ Order owner: the outbox above is a requirement the Credit design places on order-service (a lost `request.submitted` strands a request; a lost `request.completed` leaves a courier unpaid). Confirm it when the producer is built.
+| Duplicate events produced | yes (at-least-once) — safe: every consumer dedupes (`eventId` inbox in notification, reservation status in credit, state check in order) | yes — same safety | n/a |
+| New infrastructure | outbox table + poller per producer | sweep job comparing states | none |
 
 **(open)** — account closure → credit cleanup:
 
@@ -471,9 +495,11 @@ The two mentor scenarios, and what detects/repairs each:
 
 # Part 3 — Asynchronous workflow
 
+The Notification Service — the consumer end of this part — has its own full writeup in the Parts-1/2 structure: **[D3 Design — Notification Service](D3-Design-Notification-Service)**. This part answers the D3 brief's workflow questions.
+
 ## §1 Which workflow, and why not synchronous — `F0.2 · Notif F1`
 
-**(chosen: request state-change fan-out — Order publishes one event per transition; Notification consumes, stores, and pushes to both parties. The consumer half is merged and tested; Order is the missing producer.)** The Order↔Credit saga (Part 2 §3) is a second event-driven workflow on the same broker. Candidates considered in the team record:
+**(chosen: request state-change fan-out — Order publishes one event per transition; Notification consumes, stores, and pushes to both parties. Running end to end since [#208]: producer outbox in Order, consumer pipeline + REST [#205] + web STOMP client [#185] + Notification Center [#199].)** The Order↔Credit saga (Part 2 §3) is a second event-driven workflow on the same broker. Candidates considered in the team record:
 
 | Workflow | Sync or async | Why |
 | --- | --- | --- |
@@ -507,22 +533,22 @@ Flat typed records, no envelope (D17); one canonical identity per event in `Even
 }
 ```
 
-Produced when the matching transition commits in Order (§P1.3 table); consumed by notification-service, which writes one notification per party in `parties[]` and pushes each over STOMP to that user's destination. Eleven event types exist, one record class + one fixture each: the request events `request.created/accepted/collected/courier-arrived/completed/cancelled/expired`, plus `request.submitted` and `request.rejected` for the saga, and the credit events `credit.reserved` and `credit.reservation-rejected`.
+Produced when the matching transition commits in Order (§P1.3 table — the outbox row commits with the state flip, the poller publishes it); consumed by notification-service, which writes one notification per party in `parties[]` and pushes each over STOMP to that user's destination. Twelve event types exist, one record class + one fixture each: the request events `request.created/accepted/collected/courier-arrived/completed/cancelled/dropped/expired` (`request.dropped` added by [#214] — a courier drop must not look like a cancel, which releases credits), plus `request.submitted` and `request.rejected` for the saga, and the credit events `credit.reserved` and `credit.reservation-rejected`. Events carry party **IDs only** — the web resolves display names at read time through the gateway with the caller's own JWT (D32, [#222], which replaced an ingest-time lookup and its internal service token).
 
 ## §4 Duplicates and ordering — `Notif F2.1`
 
-- **Repeated messages** are recognized by the unique `eventId`: the consumer inserts it in the **same transaction** as the notification row (D4); a redelivery hits the unique key and is acked without a second notification. The producer side may therefore be freely at-least-once (§P2.5's open table).
+- **Repeated messages** are recognized by the unique `eventId`: the consumer inserts it in the **same transaction** as the notification row (D4); a redelivery hits the unique key and is acked without a second notification. The producer side may therefore be freely at-least-once — which the outbox pollers are (§P2.5).
 - **Does ordering matter?** Little, by design. Each event is a self-contained fact; the notification text does not depend on prior events. Out-of-order arrival (e.g. `collected` before `accepted` after a retry) produces notifications out of order but no wrong state — the Order DB, not the event stream, is the source of truth that the UI reads on click. The team **removed** per-entity sequencing (D19; D1's F2.4 retired with it) after deciding dedupe-only was sufficient. Within one queue RabbitMQ delivers FIFO per publisher channel anyway, so the normal path is ordered.
 
 ## §5 Failure scenarios and eventual consistency — `Notif F2.2 · F2.3`
 
-- **Service saves but cannot publish** (the mentor's example): this is exactly §P2.5's (open) outbox-vs-reconciliation table — under either option the event is re-emitted later and the consumer's `eventId` dedupe makes the re-emission harmless; the system converges.
+- **Service saves but cannot publish** (the mentor's example): answered by the transactional outbox on both producers (§P2.5 — Order [#208], Credit D10/[#188]): the event row commits with the state change, so "saved but never published" cannot happen; a crash before publishing only delays the poller's next attempt. The re-emission that at-least-once publishing allows is harmless — the consumer's `eventId` dedupe absorbs it; the system converges.
 - **Consumer processing fails:** broker-native retry — the message dead-letters into a TTL retry queue and redelivers after 10 s, 3 attempts (D6); exhausted or unconvertible messages land in the **durable DLQ** (D7, D20–D21) for inspection and replay, rather than being lost or poisoning the consumer.
 - **Delayed processing:** notifications arrive late but exactly once; nothing downstream depends on their timing (F1.4).
 
 ## §6 Observability and the demo — `Notif F2.3`
 
-In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts), and the DLQ itself as a durable record of exhausted retries (F2.3). The Credit Service logs one line per reserve, transfer and release with the request, the users, the amount and the outcome, and one per account it creates ([#169]). Demo (scripted in [D3-Demo-Script]): publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
+In place today: consumer logs per event (received/dispatched/deduped/dead-lettered), the RabbitMQ management UI (localhost:15672 — queue depths, retry/DLQ counts for all three consumers' queue sets), and the DLQs themselves as durable records of exhausted retries (F2.3). The Credit Service logs one line per reserve, transfer and release with the request, the users, the amount and the outcome, and one per account it creates ([#169]); the outbox publishers log unroutable/unconfirmed replies with their event IDs. Demo (scripted in [D3-Demo-Script]): drive a real request through the lifecycle and watch the ≤5 s STOMP pushes; publish a fixture event twice from the management UI → one notification, second delivery deduped in the log; publish a malformed body → straight to DLQ on first rejection.
 
 ---
 
@@ -530,7 +556,7 @@ In place today: consumer logs per event (received/dispatched/deduped/dead-letter
 
 ## §1 Container setup & Dockerfile strategy — `M7`
 
-One container per service, built from a per-service Dockerfile; `order-service/Dockerfile` and `credit-service/Dockerfile` already exist as the standard template. Java services: **multi-stage** — `maven:3.9.11-eclipse-temurin-21` build stage (installs [foc-contracts] into the local Maven repo first, which is why the build context is the **repo root**), then a slim `eclipse-temurin:21-jre` runtime stage with just the fat jar. Web: `node:22.22-alpine` Vite build → static files served by `nginx:alpine` with SPA fallback; `VITE_*` service URLs are **build args** because Vite inlines them into the bundle.
+One container per service, built from a per-service Dockerfile — all five Java services plus the gateway and web now build and run this way. Java services: **multi-stage** — `maven:3.9.11-eclipse-temurin-21` build stage (installs [foc-contracts] into the local Maven repo first, which is why the build context is the **repo root**), then a slim `eclipse-temurin:21-jre` runtime stage with just the fat jar. Web: `node:22.22-alpine` Vite build → static files served by `nginx:alpine` with SPA fallback; `VITE_*` service URLs are **build args** because Vite inlines them into the bundle — since the gateway cutover they all default to `http://localhost:${GATEWAY_PORT:-8090}/api/<service>`. The gateway is the one non-Java custom image: OpenResty with its Lua JWT/denylist modules and `nginx.conf` baked in (`gateway/Dockerfile`).
 
 Independent development/deployment: each service is its own compose unit with its own image, database and port — `docker compose up order-service order-db` runs one service alone; a change to one service rebuilds one image. The N2H plan rides the same property: N5's CI/CD builds per-service images, and every N2H lands inside an existing service's container (Part 5).
 
@@ -538,10 +564,10 @@ Independent development/deployment: each service is its own compose unit with it
 
 | Component | Image (Docker Hub) | Custom Dockerfile? |
 | --- | --- | --- |
-| user/notification DBs | `postgres:17` (official) | no |
+| user/notification/order/credit DBs | `postgres:17` (official) | no |
 | supplier DB | `postgres:16` (official) | no |
-| order/credit DBs | engine per §P1.1/§P2.1 (postgres official if confirmed) | no |
 | Broker | `rabbitmq:4-management` (official; management UI included) | no |
+| Token denylist store | `redis:8.8-alpine` (official; AOF + named volume, G7) | no |
 | Local SMTP | `axllent/mailpit:v1.31` | no |
 
 ## §3 Dependencies, configuration, secrets
@@ -552,22 +578,22 @@ Configuration enters containers as **environment variables** declared in `compos
 
 ## §4 Database initialization, schema, seed, persistence
 
-- **Schema:** user-service runs **Flyway** migrations at startup (`V1__baseline.sql`…); notification-service uses JPA `ddl-auto: update`. **(open)** — what order/credit adopt:
+- **Schema:** split down the middle, per-service choice — **Flyway** in user-service (`V1`–`V6`, [#147]) and credit-service (`V1__baseline` + outbox amendments, [#166]/[#224]); JPA **`ddl-auto: update`** in notification-service and order-service. **(open)** — whether to standardize on Flyway:
 
-|   | Flyway everywhere | Per-service choice stays |
+|   | Flyway everywhere | Per-service choice stays (current state) |
 | --- | --- | --- |
 | Fresh-container init | deterministic, versioned | `update` derives from entities |
 | Schema change on redeploy | explicit migration file, reviewable | implicit; never drops columns — dev volume resets documented in [notification README] |
-| Repo state (factual) | user-service (newer decision, [#147]) | notification-service predates it |
+| Repo state (factual) | user + credit | notification + order |
 
 - **Seed data:** supplier CSV seeder ([#102], skips rows already present) and the `USER_SEED_DEMO` demo-account seeder ([#155], off by default).
 - **Persistence:** every DB and the broker mount a **named volume** — `docker compose stop/start/restart` keeps data; `recreate` keeps data (volume survives the container); only `docker compose down -v` destroys it. Mailpit is deliberately memory-only.
 
 ## §5 Networking, discovery, isolation
 
-Inside the stack, services address each other by **compose DNS service name** (`http://credit-service:8080`) on the default network — no service registry needed at this scale. External vs internal: the browser-facing surfaces are published to the host; every published port binds **127.0.0.1 only** (the AGENTS.md port table: web 5173, user 8087, supplier 8086, notification 8085, RabbitMQ mgmt 15672, Mailpit 8025; order/credit claim the next free ports), so nothing is reachable from outside the machine.
+Inside the stack, services address each other by **compose DNS service name** (`http://credit-service:8080`) on the default network — no service registry needed at this scale. External vs internal — the mentor's "communication isolation" question — is answered by the gateway cutover (PR [#176], G3): **the application's only published API surface is web (`${WEB_PORT:-5173}`) and the gateway (`${GATEWAY_PORT:-8090}`)**; the five backend services have no host ports at all and are reachable only on the compose network, through the gateway's `/api/<service>/**` routes (which also verify JWTs and the denylist, so revocation cannot be bypassed from the browser). Dev conveniences that remain published bind **127.0.0.1 only**: the five DBs (5433–5437), Redis (6379), the RabbitMQ management UI (15672) and Mailpit (8025) — nothing is reachable from outside the machine.
 
-> ✍️ Current dev convenience: DB ports are loopback-published. The earlier "no gateway — decided" posture was revisited with [#151]: PR [#176] (in review) unpublishes the four backend host ports and routes every browser call through the API gateway on `${GATEWAY_PORT:-8090}` (`docs/gateway.md`), so only web + gateway remain exposed. Full isolation of DBs/broker onto an internal-only network is still a compose-profile change; Credit's internal operations API (§P2.4) is the first consumer of that split. Owed before any non-local deployment (N5).
+> ✍️ Full isolation of DBs/broker onto an internal-only compose network (dropping the loopback dev ports) is still a compose-profile change, owed before any non-local deployment (N5).
 
 ## §6 Startup order and resilience
 
@@ -575,7 +601,7 @@ Every service container declares `depends_on: condition: service_healthy` on its
 
 ## §7 CI/CD considerations
 
-There is no `.github/` pipeline yet — the mandatory scope (local compose deployment) is met; CI/CD is deliberately the N5 nice-to-have ([#48], Kwey): per-service build+test workflows first (the per-service Dockerfiles and Testcontainers suites are already shaped for it — matrix build per folder), image publishing and cloud deploy after. Design consequence already visible: every service builds from the repo root context and tests skip cleanly when Docker is absent, so the same commands run in any runner.
+**The CI half landed in PR [#194]** (part of N5, [#48], Kwey): `.github/workflows/ci.yml` runs on every PR — a per-module **Java matrix** (Temurin 21, installs [foc-contracts] first, `./mvnw verify` per service), a web build, and a per-image **Docker build matrix** (no push) — plus `claude-review.yml`, an automated Claude review on each PR. The design consequences that made this cheap were already in place: every service builds from the repo-root context, and Testcontainers suites skip cleanly when Docker is absent, so the same commands run locally and in the runner ([#197] closed the one user-service gap). Remaining N5 scope: image publishing, a cloud compose target, K8s as stretch (N5.4).
 
 ---
 
@@ -588,18 +614,18 @@ There is no `.github/` pipeline yet — the mandatory scope (local compose deplo
 | **N1 Ratings** [#44] | trust between strangers exchanging favours | reputation signal on public profiles; report path for bad actors | Leong |
 | **N2 Request history** [#45] | past requests invisible once terminal | history as requester & courier, filterable by status/date | Ryan |
 | **N4 Centralized logging** [#47] | per-container logs are siloed | one queryable record (3-month window) for admins/debugging | Aung |
-| **N5 Cloud deployment & CI/CD** [#48] | manual local-only deploy | automated build/test/deploy; cloud target; K8s stretch | Kwey |
-| *(fifth, open)* N3 disputes [#46] / N6 chat [#19] / N7 admin dashboard [#28] | — | — | **Alastair (pick owed)** |
+| **N5 Cloud deployment & CI/CD** [#48] | manual local-only deploy | automated build/test/deploy; cloud target; K8s stretch — **CI half merged** ([#194], §P4.7) | Kwey |
+| **N8 Supplier bookmarks** [#225]–[#227] | favourite stalls buried in the full supplier list | bookmark/un-bookmark saved to the account (max 5, enforced front & back with a 409); bookmarked suppliers flagged and listed first when no search/filter applies | Alastair |
 
-> ✍️ Team decision owed: Alastair's N2H. Factual notes per candidate: **N7** has a head start — the web admin dashboard scaffold exists ([#113], merged) and N7.1.1 integrates with Credit's history as an `ADMIN_ADJUSTMENT` entry type; **N3** touches Order + Credit (admin redistributes a disputed request's credits — natural extension of §P2.4's internal API); **N6** is the heaviest (new chat storage + fan-out), though the STOMP channel from [#67] gives it a transport.
+> ✍️ The fifth-feature decision this page carried as open was made 2026-10-19: Alastair picked **N8 supplier bookmarks** over N3 disputes / N6 chat / N7 admin dashboard; requirements N8.1–N8.5 and decisions D8–D13 live in [supplier-service.md] (design PR [#228]). One open sub-item: how bookmarks are cleaned up when an account is purged (N8.5 — [architecture.md] open decisions).
 
 ## §2 Design & integration sketches
 
 - **N1 Ratings** — new `ratings` table keyed by (requestId, raterId); write allowed only for the request's two parties after COMPLETED (relationship check reuses §P1.5's pattern); public profile (User F8.1.1) aggregates star average; report form writes a flagged row for admin review.
 - **N2 Request history** — no new service: §P1.4's `GET /requests/mine?state=&from=&to=` over the existing table (terminal states included), plus Credit's history API (F4.1.2) for the money view; web gets the order-history screen from the D1 wireframes.
 - **N4 Centralized logging** — containers already log to stdout; aggregate via a log shipper container into one store with a 3-month retention purge (same `@Scheduled` purge pattern as notification retention D9); admin-only query endpoint (N4.4).
-- **N5 Cloud/CI-CD** — GitHub Actions: per-service matrix (build, test incl. Testcontainers, image build); push images; compose-based cloud target first, K8s (N5.4) stretch. Feeds Part 4 §7.
-- **Fifth feature** — sketch recorded once the owner picks it.
+- **N5 Cloud/CI-CD** — GitHub Actions per-service matrix (build, test incl. Testcontainers, image build) **merged** ([#194]); remaining: push images, compose-based cloud target, K8s (N5.4) stretch. Feeds Part 4 §7.
+- **N8 Supplier bookmarks** — lives inside supplier-service (its data, its listing to re-order): a `bookmarks` table keyed by (userId, supplierId), 5-per-user cap enforced in backend (409) and frontend, bookmark removed when its supplier is deleted, bookmarked suppliers flagged in the list response and ordered first only when no search or filter applies ([supplier-service.md] D8–D13).
 
 ## §3 Responsibility & completion plan
 
@@ -613,30 +639,31 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 
 | # | Rubric | Show |
 | --- | --- | --- |
-| 1 | P1 DB & schema | request table live; one row per state; the (open)→decided comparison outcomes |
-| 2 | P1 state machine | full happy path create→accept→collect→arrive→complete with balances before/after |
-| 3 | P1 authz | self-accept 403 · unrelated-user update 403 · admin read-only — via curl, web stopped |
+| 1 | P1 DB & schema | `requests` table live (`localhost:5437`); one row per state; the decided comparisons (Postgres 17, snapshot, `@Version`) |
+| 2 | P1 state machine | full happy path create→(reserved)→accept→collect→arrive→complete with balances before/after; a drop relisting the request with the reward still held |
+| 3 | P1 authz | self-accept 409 · unrelated-user step 404 (existence masking) · admin list 403 for a USER — via curl through the gateway, web stopped |
 | 4 | P1 concurrency | two concurrent accepts → one 200, one 409 (scripted parallel curl) |
 | 5 | P2 allocation | new user's first balance read creates the account with 5 credits; a second read allocates nothing (idempotent) |
-| 6 | P2 reserve/transfer/release | create (reserve) → cancel (release) → re-create → complete (transfer); duplicate complete → no second payment |
-| 7 | P3 async | event in management UI; duplicate publish deduped; malformed → DLQ; STOMP push ≤5 s |
-| 8 | P4 | `docker compose up -d --build` from clean; stop a DB mid-demo → healthcheck + recovery |
-| 9 | P5 | N2H table + owners |
+| 6 | P2 reserve/transfer/release | create (reserve, PENDING→CREATED) → cancel (release) → re-create → complete (transfer); duplicate complete → 409 and no second payment; `/credits/me/expiries` shows the courier's new 3-month lot |
+| 7 | P3 async | live STOMP push ≤5 s in the Notification Center; fixture event published twice in the management UI → deduped; malformed body → DLQ on first rejection |
+| 8 | P4 | `docker compose up -d --build` from clean; backends unreachable except via gateway (`curl localhost:8087` fails, `/api/user` works); stop a DB mid-demo → healthcheck + recovery |
+| 9 | P5 | N2H table + owners (all five decided) |
 
 # Testing
 
-- Per-service: `./mvnw test` (install [foc-contracts] first: `cd foc-contracts && ./mvnw install`). Integration tests use **Testcontainers** (Postgres, RabbitMQ) and skip cleanly without Docker — the pattern order/credit inherit.
-- Contract fixtures in [foc-contracts] are the canonical payloads; consumer tests already replay them — Order's producer tests must emit byte-compatible JSON.
+- Per-service: `./mvnw test` (install [foc-contracts] first: `cd foc-contracts && ./mvnw install`). Integration tests use **Testcontainers** (Postgres, RabbitMQ) and skip cleanly without Docker — the pattern order/credit inherited; CI runs the same commands per module ([#194]).
+- Contract fixtures in [foc-contracts] are the canonical payloads; consumer tests replay them and Order's producer emits the same JSON.
+- Manual harnesses for the saga live in `order-service/`: `order-e2e.ps1` (two real accounts through the gateway, 11 PASS/FAIL checks incl. wrong-person attempts), `order-curl.ps1`, `credit-stub.ps1` (stands in for Credit) and `order-event.ps1` (drives `order-db` directly).
 - Stack audit: `docker compose up -d --build` then the [D3-Demo-Script] top to bottom; every call prints its HTTP status.
 
 # Open items
 
-1. **Decisions owed (team), each with its table above:** Order DB engine (§P1.1) · snapshot vs reference (§P1.2) · single-winner mechanism (§P1.6) · account closure (§P2.5) · migration standardization (§P4.4) · Alastair's N2H (§P5.1).
-2. **Hygiene:** assign the Order/Credit issues on GitHub · internal-vs-external network split before N5's cloud deploy (§P4.5).
-3. **Carried from D2:** logout denylist [#90]/[#151] — now in review as PR [#176] (API gateway + Redis denylist) · recovery/reset [#94] · notification REST [#66] + web STOMP client [#67] (both are D3-adjacent: the ≤5 s NFR demo needs #67).
-4. **Prepared answers if probed:** why a gateway now (revisited with [#151]: stateless JWTs made logout unenforceable without per-service denylist checks; the gateway rejects revoked tokens platform-wide — decisions G1–G10, `docs/gateway.md`, PR [#176]) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · NFR1.2 email-hashing inconsistency (D2 carry-over).
+1. **Decisions owed (team):** account closure → credit cleanup (§P2.5, table above) · migration standardization (§P4.4) · N8.5 bookmark cleanup on account purge (§P5.1). *(Resolved since the 2026-10-09 draft: Order DB engine — Postgres 17; snapshot vs reference — ID + name snapshot; single-winner mechanism — `@Version`; drop-event type — `request.dropped`; Alastair's N2H — N8.)*
+2. **Implementation owed:** Order → Supplier pickup validation F1.1.1 + 1 km rule F8.1 (§P1.2 — the one unbuilt mandatory integration) · web order integration PR [#217] · supplier NFR issues [#36]/[#37] · internal-vs-external network split before N5's cloud deploy (§P4.5).
+3. **D1-document rewording owed:** the saga states (PENDING/REJECTED/ARRIVED) and the asynchronous insufficient-balance answer (§P1.3 flag).
+4. **Prepared answers if probed:** why a gateway (stateless JWTs made logout unenforceable without per-service denylist checks; the gateway rejects revoked tokens platform-wide — G1–G12, [gateway.md], PRs [#176]/[#183]) · why credit moved from sync calls to an event-driven saga (§P3.1, [credit-service.md] D7) · why a courier drop is not a cancel (§P1.3 — the reward must stay held) · why 404 masks ownership on order steps but self-accept is 409 (§P1.5) · NFR1.2 email-hashing inconsistency (D2 carry-over).
 
-*Drafted 2026-10-09 ahead of the Week 10 session; refresh the status flowchart and strike "(open)" markers as the team decides. Diffs live on the PRs. Credit content realigned with [credit-service.md] on 2026-10-10 (Ryan), and on 2026-10-11 for [#169], whose design-doc changes are on the `feat/credit-operations` branch until it merges; the [D3-Demo-Script] steps for provisioning and the 422 on insufficient balance still describe the earlier synchronous design.*
+*Drafted 2026-10-09; refreshed 2026-10-20 against the merged record (order/credit/notification complete, gateway + CI in). Diffs live on the PRs. The [D3-Demo-Script] was rewritten the same day against the real endpoints.*
 
 [#12]: https://github.com/AY2627S1-CS3219-P23/foc/issues/12
 [#13]: https://github.com/AY2627S1-CS3219-P23/foc/issues/13
@@ -692,6 +719,39 @@ Full runnable walkthrough: **[D3-Demo-Script]** (same shape as D2's — curl aga
 [#169]: https://github.com/AY2627S1-CS3219-P23/foc/issues/169
 [#166]: https://github.com/AY2627S1-CS3219-P23/foc/pull/166
 [#168]: https://github.com/AY2627S1-CS3219-P23/foc/pull/168
+[#175]: https://github.com/AY2627S1-CS3219-P23/foc/pull/175
+[#178]: https://github.com/AY2627S1-CS3219-P23/foc/issues/178
+[#179]: https://github.com/AY2627S1-CS3219-P23/foc/pull/179
+[#180]: https://github.com/AY2627S1-CS3219-P23/foc/pull/180
+[#183]: https://github.com/AY2627S1-CS3219-P23/foc/pull/183
+[#185]: https://github.com/AY2627S1-CS3219-P23/foc/pull/185
+[#187]: https://github.com/AY2627S1-CS3219-P23/foc/pull/187
+[#188]: https://github.com/AY2627S1-CS3219-P23/foc/pull/188
+[#189]: https://github.com/AY2627S1-CS3219-P23/foc/pull/189
+[#190]: https://github.com/AY2627S1-CS3219-P23/foc/pull/190
+[#192]: https://github.com/AY2627S1-CS3219-P23/foc/pull/192
+[#193]: https://github.com/AY2627S1-CS3219-P23/foc/pull/193
+[#194]: https://github.com/AY2627S1-CS3219-P23/foc/pull/194
+[#195]: https://github.com/AY2627S1-CS3219-P23/foc/pull/195
+[#197]: https://github.com/AY2627S1-CS3219-P23/foc/pull/197
+[#199]: https://github.com/AY2627S1-CS3219-P23/foc/pull/199
+[#201]: https://github.com/AY2627S1-CS3219-P23/foc/pull/201
+[#202]: https://github.com/AY2627S1-CS3219-P23/foc/pull/202
+[#205]: https://github.com/AY2627S1-CS3219-P23/foc/pull/205
+[#208]: https://github.com/AY2627S1-CS3219-P23/foc/pull/208
+[#210]: https://github.com/AY2627S1-CS3219-P23/foc/pull/210
+[#213]: https://github.com/AY2627S1-CS3219-P23/foc/pull/213
+[#214]: https://github.com/AY2627S1-CS3219-P23/foc/pull/214
+[#215]: https://github.com/AY2627S1-CS3219-P23/foc/pull/215
+[#217]: https://github.com/AY2627S1-CS3219-P23/foc/pull/217
+[#222]: https://github.com/AY2627S1-CS3219-P23/foc/pull/222
+[#224]: https://github.com/AY2627S1-CS3219-P23/foc/pull/224
+[#225]: https://github.com/AY2627S1-CS3219-P23/foc/issues/225
+[#226]: https://github.com/AY2627S1-CS3219-P23/foc/issues/226
+[#227]: https://github.com/AY2627S1-CS3219-P23/foc/issues/227
+[#228]: https://github.com/AY2627S1-CS3219-P23/foc/pull/228
+[gateway.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/gateway.md
+[order-service README]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/order-service/README.md
 [architecture.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/architecture.md
 [credit-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/credit-service.md
 [notification-service.md]: https://github.com/AY2627S1-CS3219-P23/foc/blob/main/docs/notification-service.md
