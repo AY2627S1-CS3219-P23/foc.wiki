@@ -70,7 +70,9 @@
   management — status flowchart, allocation row, Part 5 §1 table and
   callout, Part 5 §2 sketch and the new §2.1. The design and its
   rationale were supplied by the author; the tool formatted them into
-  this page's structure and made no design decisions.
+  this page's structure and made no design decisions. Same day: §2.1
+  replaced with the author's revised text (credit-conservation rule
+  added, admin adjustment dropped from the exits).
   Reviewed by: Ryan Ang (at wiki publish).
 -->
 
@@ -725,7 +727,7 @@ stateDiagram-v2
 - A new **split settlement** operation for `request.dispute-resolved`:
   - the reservation must be HELD, and `courierAmount + requesterAmount` must equal the reward;
   - `courierAmount` goes to the courier like a transfer, as a new lot; `requesterAmount` goes back to the requester's original lots like a release, through the reservation slices;
-  - the reservation status becomes RESOLVED, and history rows are written for both sides.
+  - the reservation status becomes RESOLVED, and history rows are written for both sides, so both users see the outcome in their credit history.
 - The same reliability as the existing events: one transaction, row locks, ack after commit, a status check so a repeated event does nothing, plus retry and dead-letter.
 - No difference between disputes raised from ARRIVED and from COLLECTED: in both cases the credits are still HELD.
 
@@ -736,6 +738,11 @@ stateDiagram-v2
 | Courier never delivered | full refund to the requester |
 | Delivered but not marked | pay the courier in full |
 | Unclear or partly delivered | split |
+
+**Rules**
+
+- An admin can't resolve a dispute on an order where they are the requester or courier.
+- A resolution never creates or destroys credits: the admin only decides how the reward that is already held is divided, so the closed economy is preserved.
 
 **Web**
 
@@ -757,11 +764,10 @@ Every way an order can get stuck now has an exit:
 
 | Stuck where | Exit |
 | --- | --- |
-| in the order flow (never delivered, disputed delivery) | disputes |
+| in the order flow (never delivered, or delivery disputed) | disputes, resolved by an admin |
 | between services (order finished, credits still held) | retry settlement |
-| anything else that needs a manual correction | admin adjustment |
 
-All three reuse what the core services already do: the outbox, at-least-once delivery, idempotent handlers, row locks, and closed-economy conservation.
+Both reuse what the core services already do: the outbox, at-least-once delivery, idempotent handlers, row locks, and closed-economy conservation.
 
 ## §3 Responsibility & completion plan
 
